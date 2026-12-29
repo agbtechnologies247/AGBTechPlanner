@@ -4,7 +4,6 @@ import React, { Suspense, useState } from 'react';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { AlertCircle, ArrowLeft, Check } from 'lucide-react';
-import { GoogleAuthButton } from '@/components/GoogleAuthButton';
 import { GoogleOneTap } from '@/components/GoogleOneTap';
 
 function SignupForm() {
@@ -19,9 +18,9 @@ function SignupForm() {
           <div className="w-10 h-10 mx-auto rounded-xl bg-indigo-600 text-white font-bold text-sm flex items-center justify-center shadow-sm">
             AG
           </div>
-          <h1 className="text-xl font-semibold tracking-tight">Create your workspace</h1>
+          <h1 className="text-xl font-semibold tracking-tight">Create your account</h1>
           <p className="text-xs text-[var(--text-muted)]">
-            Sign up with Google to auto-link your verified email or spin up a default organization.
+            Sign up in one click with Google. Access starts as Guest until your Admin upgrades your role.
           </p>
         </div>
 
@@ -40,24 +39,11 @@ function SignupForm() {
             onError={(msg) => setError(msg)}
           />
 
-          <div className="relative flex items-center py-0.5">
-            <div className="flex-1 border-t border-[var(--border)]" />
-            <span className="px-2 text-[10px] uppercase tracking-wider text-[var(--text-muted)]">or redirect flow</span>
-            <div className="flex-1 border-t border-[var(--border)]" />
-          </div>
-
-          <GoogleAuthButton
-            label="Continue with Google (PKCE Redirect)"
-            redirectTo={nextPath}
-            onError={(msg) => setError(msg)}
-          />
-
           <ul className="pt-3 border-t border-[var(--border)] space-y-2 text-xs text-[var(--text-muted)]">
             {[
-              'Auto-links to existing accounts with matching verified email',
-              'Provisions default tenant & Org Admin binding for new signups',
-              'Supports workspace-level Google Workspace domain restrictions',
-              'Full immutable audit log of every sign-in, link, and revocation',
+              'Default least-privilege Guest access for all new users',
+              'Super Admin assigns roles & fine-grained permissions anytime',
+              'Every sign-in and permission change is audit-logged',
             ].map((item) => (
               <li key={item} className="flex items-start gap-2">
                 <Check className="w-3.5 h-3.5 text-emerald-500 shrink-0 mt-0.5" />
@@ -65,15 +51,11 @@ function SignupForm() {
               </li>
             ))}
           </ul>
-
-          <p className="text-[10px] text-[var(--text-muted)] text-center leading-relaxed">
-            By continuing, you agree to our tenant security policy. Client secrets stay strictly on the server.
-          </p>
         </div>
 
         <div className="flex items-center justify-between text-xs text-[var(--text-muted)] px-1">
           <Link href="/" className="hover:text-[var(--text)] inline-flex items-center gap-1">
-            <ArrowLeft className="w-3.5 h-3.5" /> Demo Workspace
+            <ArrowLeft className="w-3.5 h-3.5" /> Back to Workspace
           </Link>
           <span>
             Already have an account?{' '}

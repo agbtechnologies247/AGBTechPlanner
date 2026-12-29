@@ -247,7 +247,10 @@ export const ROLE_POLICY_JSON_SCHEMA = {
   },
 };
 
-export function getRolePermissions(roleKey: RoleKey, customRoles: RoleDefinition[] = []): Set<Action> {
-  const role = [...SYSTEM_ROLES, ...customRoles].find((r) => r.key === roleKey);
-  return new Set(role ? role.permissions : []);
+export function getRolePermissions(roleKey: RoleKey, allOrCustomRoles: RoleDefinition[] = []): Set<Action> {
+  // Check passed roles FIRST so edited permissions on system roles override defaults!
+  const override = allOrCustomRoles.find((r) => r.key === roleKey);
+  if (override) return new Set(override.permissions);
+  const sys = SYSTEM_ROLES.find((r) => r.key === roleKey);
+  return new Set(sys ? sys.permissions : []);
 }

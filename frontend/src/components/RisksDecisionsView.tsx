@@ -1,12 +1,12 @@
 'use client';
 
 import React, { useState } from 'react';
-import { Plus, ShieldAlert, FileCheck2, X } from 'lucide-react';
+import { Plus, ShieldAlert, FileCheck2, Trash2, X } from 'lucide-react';
 import { usePlanner } from '@/lib/store';
 import type { RiskDecision } from '@/lib/types';
 
 export function RisksDecisionsView() {
-  const { state, currentUser, visibleProjects, visibleRisks, visibleUsers, can, createRisk, updateRiskStatus } = usePlanner();
+  const { state, currentUser, visibleProjects, visibleRisks, visibleUsers, can, createRisk, updateRiskStatus, deleteRisk } = usePlanner();
   const [filterType, setFilterType] = useState<'all' | 'risk' | 'decision'>('all');
   const [filterProject, setFilterProject] = useState('all');
   const [showAdd, setShowAdd] = useState(false);
@@ -117,13 +117,26 @@ export function RisksDecisionsView() {
                       </select>
                     </td>
                     <td className="py-2.5 px-3 text-center">
-                      {r.rollsUpToPortfolio ? (
-                        <span className="px-2 py-0.5 rounded-full text-[10px] font-medium bg-amber-500/10 text-amber-600 dark:text-amber-400">
-                          Rolled Up
-                        </span>
-                      ) : (
-                        <span className="text-[var(--text-muted)] text-[10px]">Local</span>
-                      )}
+                      <div className="inline-flex items-center gap-2">
+                        {r.rollsUpToPortfolio ? (
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-medium bg-amber-500/10 text-amber-600 dark:text-amber-400">
+                            Rolled Up
+                          </span>
+                        ) : (
+                          <span className="text-[var(--text-muted)] text-[10px]">Local</span>
+                        )}
+                        {p && can('risk:manage', { orgId: p.organizationId, portfolioId: p.portfolioId, projectId: p.id }).allowed && (
+                          <button
+                            onClick={() => {
+                              if (window.confirm(`Delete ${r.entryType}: "${r.title}"?`)) deleteRisk(r.id);
+                            }}
+                            title="Delete entry"
+                            className="p-1 rounded hover:bg-rose-500/10 text-[var(--text-muted)] hover:text-rose-500"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 );

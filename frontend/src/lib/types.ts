@@ -330,6 +330,7 @@ export interface PlannerState {
   risks: RiskDecision[];
   resources: ResourceProfile[];
   customRoles: RoleDefinition[];
+  rolePermissionOverrides?: Record<string, Action[]>;
   roleBindings: RoleBinding[];
   policyOverrides: PolicyOverride[];
   guestShares: GuestShare[];

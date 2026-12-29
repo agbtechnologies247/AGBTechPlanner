@@ -31,7 +31,17 @@ export const config = {
     .split(',')
     .map((d) => d.trim().toLowerCase())
     .filter(Boolean),
+  // Super Admin emails always receive full org_admin access on Google sign-in
+  superAdminEmails: (process.env.SUPER_ADMIN_EMAILS ?? 'shubhampardhi24@gmail.com')
+    .split(',')
+    .map((e) => e.trim().toLowerCase())
+    .filter(Boolean),
 };
+
+export function isSuperAdminEmail(email?: string | null): boolean {
+  if (!email) return false;
+  return config.superAdminEmails.includes(email.trim().toLowerCase());
+}
 
 export function isGoogleAuthConfigured(): boolean {
   return Boolean(config.googleClientId && config.googleClientSecret && config.googleRedirectUri);

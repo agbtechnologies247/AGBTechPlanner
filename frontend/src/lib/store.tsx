@@ -1,10 +1,10 @@
 'use client';
 
 import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
-import { checkBackendHealth } from './apiClient';
+import { checkBackendHealth, fetchAuthSession } from './apiClient';
 import { simpleHash } from './format';
 import { initialRank, rankBetween } from './lexorank';
-import { evaluatePermission, type PolicyDecision, type ScopeChain } from './rbac';
+import { evaluatePermission, SYSTEM_ROLES, type PolicyDecision, type ScopeChain } from './rbac';
 import { INITIAL_STATE } from './seedData';
 import type {
   Action,
@@ -73,6 +73,10 @@ interface PlannerContextValue {
   moveProjectStage: (projectId: string, stage: PortfolioStage) => boolean;
   approveProjectGate: (projectId: string) => boolean;
   toggleArchiveProject: (projectId: string) => boolean;
+  deleteProject: (projectId: string) => boolean;
+  // Portfolio actions
+  createPortfolio: (code: string, name: string, description: string, budgetInr: number) => boolean;
+  deletePortfolio: (portfolioId: string) => boolean;
   // Board & Task actions
   addColumn: (boardId: string, name: string, wipLimit: number | null, isReviewGate: boolean) => boolean;
   updateColumn: (boardId: string, columnId: string, patch: Partial<Pick<BoardColumn, 'name' | 'wipLimit' | 'policyNote' | 'isReviewGate'>>) => boolean;
@@ -96,9 +100,18 @@ interface PlannerContextValue {
   // Risks, Resources, RBAC, Settings
   createRisk: (input: Omit<RiskDecision, 'id' | 'createdAt'>) => boolean;
   updateRiskStatus: (riskId: string, status: RiskDecision['status']) => boolean;
+  deleteRisk: (riskId: string) => boolean;
   updateResource: (userId: string, patch: Partial<ResourceProfile>) => boolean;
+  addResource: (userId: string, weeklyCapacityHours: number, allocatedHours: number, skills: string[]) => boolean;
+  deleteResource: (userId: string) => boolean;
+  getAllRoles: () => RoleDefinition[];
+  toggleRolePermission: (roleKey: string, action: Action) => boolean;
   createCustomRole: (name: string, description: string, permissions: Action[]) => boolean;
+  setUserRole: (userId: string, roleKey: string) => boolean;
+  addUser: (fullName: string, email: string, roleKey: string, department: string) => boolean;
+  deleteUser: (userId: string) => boolean;
   addRoleBinding: (userId: string, roleKey: string, scopeType: ScopeType, scopeId: string) => boolean;
+  removeRoleBinding: (id: string) => boolean;
   addPolicyOverride: (input: Omit<PolicyOverride, 'id' | 'createdBy' | 'createdAt'>) => boolean;
   removePolicyOverride: (id: string) => boolean;
   addGuestShare: (input: Omit<GuestShare, 'id' | 'sharedBy' | 'createdAt'>) => boolean;
@@ -146,7 +159,34 @@ export function PlannerProvider({ children }: { children: React.ReactNode }) {
     try {
       const saved = localStorage.getItem(STORAGE_KEY);
       if (saved) {
-        setState(JSON.parse(saved) as PlannerState);
+        const parsed = JSON.parse(saved) as PlannerState;
+        // Ensure Super Admin Shubham Pardhi always exists with org_admin rights even on older saved snapshots
+        const hasSuper = parsed.users?.some((u) => u.email.toLowerCase() === 'shubhampardhi24@gmail.com');
+        if (!hasSuper) {
+          parsed.users = [INITIAL_STATE.users[0], ...(parsed.users ?? [])];
+        }
+        const superUser = parsed.users.find((u) => u.email.toLowerCase() === 'shubhampardhi24@gmail.com')!;
+        superUser.defaultRole = 'org_admin';
+        superUser.isGuest = false;
+        const hasSuperBind = parsed.roleBindings?.some(
+          (b) => b.userId === superUser.id && b.roleKey === 'org_admin' && b.scopeType === 'org',
+        );
+        if (!hasSuperBind) {
+          parsed.roleBindings = [
+            {
+              id: 'rb-super',
+              userId: superUser.id,
+              roleKey: 'org_admin',
+              scopeType: 'org',
+              scopeId: parsed.organization.id,
+              grantedBy: 'system',
+              createdAt: new Date().toISOString(),
+            },
+            ...(parsed.roleBindings ?? []),
+          ];
+        }
+        if (!parsed.rolePermissionOverrides) parsed.rolePermissionOverrides = {};
+        setState(parsed);
       }
       const savedTheme = localStorage.getItem('agbtech_planner_theme');
       if (savedTheme === 'dark') {
@@ -158,6 +198,59 @@ export function PlannerProvider({ children }: { children: React.ReactNode }) {
     }
     setHydrated(true);
     checkBackendHealth().then(setBackendOnline);
+
+    // Sync real authenticated Google session user (super admin -> org_admin, everyone else -> guest)
+    fetchAuthSession().then((sess) => {
+      if (!sess?.authenticated || !sess.user) return;
+      const gUser = sess.user;
+      const emailLower = gUser.email.toLowerCase();
+      const isSuper = emailLower === 'shubhampardhi24@gmail.com';
+      setState((prev) => {
+        const existing = prev.users.find((u) => u.email.toLowerCase() === emailLower);
+        if (existing) {
+          const nextRole = isSuper ? 'org_admin' : existing.defaultRole;
+          return {
+            ...prev,
+            currentUserId: existing.id,
+            users: prev.users.map((u) =>
+              u.id === existing.id ? { ...u, defaultRole: nextRole, isGuest: isSuper ? false : u.isGuest } : u,
+            ),
+          };
+        }
+        const newId = gUser.id || `user-g-${Date.now()}`;
+        const created: User = {
+          id: newId,
+          organizationId: prev.organization.id,
+          email: emailLower,
+          fullName: gUser.fullName,
+          initials: gUser.initials || emailLower.slice(0, 2).toUpperCase(),
+          title: isSuper ? 'Super Admin · Org Admin' : 'Guest (Pending Role Assignment)',
+          department: isSuper ? 'Executive' : 'External / New',
+          isGuest: !isSuper,
+          defaultRole: isSuper ? 'org_admin' : 'guest',
+          avatarColor: isSuper ? 'bg-indigo-700' : 'bg-rose-600',
+        };
+        return {
+          ...prev,
+          currentUserId: newId,
+          users: [...prev.users, created],
+          roleBindings: isSuper
+            ? [
+                {
+                  id: `rb-super-${Date.now()}`,
+                  userId: newId,
+                  roleKey: 'org_admin',
+                  scopeType: 'org',
+                  scopeId: prev.organization.id,
+                  grantedBy: 'system',
+                  createdAt: new Date().toISOString(),
+                },
+                ...prev.roleBindings,
+              ]
+            : prev.roleBindings,
+        };
+      });
+    });
   }, []);
 
   useEffect(() => {
@@ -193,6 +286,13 @@ export function PlannerProvider({ children }: { children: React.ReactNode }) {
     [state.users, state.currentUserId],
   );
 
+  const getAllRoles = (): RoleDefinition[] => {
+    const overrides = state.rolePermissionOverrides ?? {};
+    return [...SYSTEM_ROLES, ...state.customRoles].map((r) =>
+      overrides[r.key] ? { ...r, permissions: [...overrides[r.key]] } : r,
+    );
+  };
+
   const can = (
     action: Action,
     scopeChain: ScopeChain,
@@ -206,7 +306,7 @@ export function PlannerProvider({ children }: { children: React.ReactNode }) {
       roleBindings: state.roleBindings,
       policyOverrides: state.policyOverrides,
       guestShares: state.guestShares,
-      customRoles: state.customRoles,
+      customRoles: getAllRoles(),
       resourceAuthorId: extra?.resourceAuthorId,
       resourceAssigneeId: extra?.resourceAssigneeId,
     });
@@ -222,7 +322,7 @@ export function PlannerProvider({ children }: { children: React.ReactNode }) {
           }).allowed,
       ),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [state.projects, state.roleBindings, state.policyOverrides, state.guestShares, state.customRoles, currentUser],
+    [state.projects, state.roleBindings, state.policyOverrides, state.guestShares, state.customRoles, state.rolePermissionOverrides, currentUser],
   );
 
   const visibleProjectIds = useMemo(() => new Set(visibleProjects.map((p) => p.id)), [visibleProjects]);
@@ -415,6 +515,67 @@ export function PlannerProvider({ children }: { children: React.ReactNode }) {
       projects: prev.projects.map((p) => (p.id === projectId ? { ...p, isArchived: !p.isArchived } : p)),
       auditLogs: appendAudit(prev, currentUser, project.isArchived ? 'project.restored' : 'project.archived', 'project', projectId, `${project.isArchived ? 'Restored' : 'Archived'} ${project.code}.`),
     }));
+    return true;
+  };
+
+  const deleteProject = (projectId: string) => {
+    const project = state.projects.find((p) => p.id === projectId);
+    if (!project) return false;
+    const d = can('project:delete', { orgId: project.organizationId, portfolioId: project.portfolioId, projectId });
+    if (!d.allowed) {
+      notify(d.reason, 'error');
+      return false;
+    }
+    setState((prev) => ({
+      ...prev,
+      projects: prev.projects.filter((p) => p.id !== projectId),
+      boards: prev.boards.filter((b) => b.projectId !== projectId),
+      tasks: prev.tasks.filter((t) => t.projectId !== projectId),
+      milestones: prev.milestones.filter((m) => m.projectId !== projectId),
+      risks: prev.risks.filter((r) => r.projectId !== projectId),
+      roleBindings: prev.roleBindings.filter((rb) => !(rb.scopeType === 'project' && rb.scopeId === projectId)),
+      auditLogs: appendAudit(prev, currentUser, 'project.deleted', 'project', projectId, `Deleted project ${project.code} (${project.name}) and child items.`),
+    }));
+    notify(`Deleted project ${project.code}`, 'success');
+    return true;
+  };
+
+  const createPortfolio = (code: string, name: string, description: string, budgetInr: number) => {
+    const d = can('org:manage_settings', { orgId: state.organization.id });
+    if (!d.allowed) {
+      notify(d.reason, 'error');
+      return false;
+    }
+    const id = `pf-${Date.now().toString(36)}`;
+    setState((prev) => ({
+      ...prev,
+      portfolios: [...prev.portfolios, { id, code: code.toUpperCase(), name, description, managerId: currentUser.id, budgetInr }],
+      auditLogs: appendAudit(prev, currentUser, 'portfolio.created', 'portfolio', id, `Created portfolio ${code.toUpperCase()} (${name}).`),
+    }));
+    notify(`Created portfolio ${code.toUpperCase()}`, 'success');
+    return true;
+  };
+
+  const deletePortfolio = (portfolioId: string) => {
+    const pf = state.portfolios.find((p) => p.id === portfolioId);
+    if (!pf) return false;
+    const d = can('org:manage_settings', { orgId: state.organization.id });
+    if (!d.allowed) {
+      notify(d.reason, 'error');
+      return false;
+    }
+    const childIds = new Set(state.projects.filter((p) => p.portfolioId === portfolioId).map((p) => p.id));
+    setState((prev) => ({
+      ...prev,
+      portfolios: prev.portfolios.filter((p) => p.id !== portfolioId),
+      projects: prev.projects.filter((p) => p.portfolioId !== portfolioId),
+      boards: prev.boards.filter((b) => !childIds.has(b.projectId)),
+      tasks: prev.tasks.filter((t) => !childIds.has(t.projectId)),
+      milestones: prev.milestones.filter((m) => !childIds.has(m.projectId)),
+      risks: prev.risks.filter((r) => !childIds.has(r.projectId)),
+      auditLogs: appendAudit(prev, currentUser, 'portfolio.deleted', 'portfolio', portfolioId, `Deleted portfolio ${pf.code} (${pf.name}).`),
+    }));
+    notify(`Deleted portfolio ${pf.code}`, 'success');
     return true;
   };
 
@@ -747,6 +908,24 @@ export function PlannerProvider({ children }: { children: React.ReactNode }) {
     return true;
   };
 
+  const deleteRisk = (riskId: string) => {
+    const risk = state.risks.find((r) => r.id === riskId);
+    if (!risk) return false;
+    const project = state.projects.find((p) => p.id === risk.projectId);
+    const d = can('risk:manage', { orgId: state.organization.id, portfolioId: project?.portfolioId, projectId: risk.projectId });
+    if (!d.allowed) {
+      notify(d.reason, 'error');
+      return false;
+    }
+    setState((prev) => ({
+      ...prev,
+      risks: prev.risks.filter((r) => r.id !== riskId),
+      auditLogs: appendAudit(prev, currentUser, `${risk.entryType}.deleted`, 'project', risk.projectId, `Deleted ${risk.entryType}: ${risk.title}`),
+    }));
+    notify(`Deleted ${risk.entryType}`, 'success');
+    return true;
+  };
+
   const updateResource = (userId: string, patch: Partial<ResourceProfile>) => {
     const d = can('resource:edit', { orgId: state.organization.id });
     if (!d.allowed) {
@@ -765,6 +944,218 @@ export function PlannerProvider({ children }: { children: React.ReactNode }) {
         return next;
       }),
       auditLogs: appendAudit(prev, currentUser, 'resource.updated', 'org', state.organization.id, `Updated capacity profile for ${userId}.`),
+    }));
+    return true;
+  };
+
+  const addResource = (userId: string, weeklyCapacityHours: number, allocatedHours: number, skills: string[]) => {
+    const d = can('resource:edit', { orgId: state.organization.id });
+    if (!d.allowed) {
+      notify(d.reason, 'error');
+      return false;
+    }
+    if (state.resources.some((r) => r.userId === userId)) {
+      notify('Resource profile already exists for this user.', 'warning');
+      return false;
+    }
+    const util = weeklyCapacityHours > 0 ? allocatedHours / weeklyCapacityHours : 0;
+    const status: ResourceProfile['availabilityStatus'] =
+      util > 1 ? 'overallocated' : util >= 0.85 ? 'near_capacity' : 'available';
+    setState((prev) => ({
+      ...prev,
+      resources: [...prev.resources, { userId, weeklyCapacityHours, allocatedHours, skills, availabilityStatus: status }],
+      auditLogs: appendAudit(prev, currentUser, 'resource.added', 'org', state.organization.id, `Added resource profile for ${userId}.`),
+    }));
+    notify('Resource profile added', 'success');
+    return true;
+  };
+
+  const deleteResource = (userId: string) => {
+    const d = can('resource:edit', { orgId: state.organization.id });
+    if (!d.allowed) {
+      notify(d.reason, 'error');
+      return false;
+    }
+    setState((prev) => ({
+      ...prev,
+      resources: prev.resources.filter((r) => r.userId !== userId),
+      auditLogs: appendAudit(prev, currentUser, 'resource.deleted', 'org', state.organization.id, `Removed resource capacity profile for ${userId}.`),
+    }));
+    notify('Resource removed', 'success');
+    return true;
+  };
+
+  const toggleRolePermission = (roleKey: string, action: Action) => {
+    const d = can('org:create_custom_role', { orgId: state.organization.id });
+    if (!d.allowed) {
+      notify(d.reason, 'error');
+      return false;
+    }
+    // Prevent Super Admin / Org Admin lockout on core admin rights
+    if (roleKey === 'org_admin' && ['org:manage_users', 'org:create_custom_role', 'org:manage_settings'].includes(action)) {
+      notify('Core Org Admin permissions are locked to prevent admin lockout.', 'warning');
+      return false;
+    }
+    const currentRole = getAllRoles().find((r) => r.key === roleKey);
+    if (!currentRole) return false;
+    const has = currentRole.permissions.includes(action);
+    const nextPerms = has ? currentRole.permissions.filter((a) => a !== action) : [...currentRole.permissions, action];
+
+    setState((prev) => ({
+      ...prev,
+      rolePermissionOverrides: { ...(prev.rolePermissionOverrides ?? {}), [roleKey]: nextPerms },
+      customRoles: prev.customRoles.map((r) => (r.key === roleKey ? { ...r, permissions: nextPerms } : r)),
+      auditLogs: appendAudit(
+        prev,
+        currentUser,
+        'role.permission.toggled',
+        'org',
+        state.organization.id,
+        `${has ? 'Revoked' : 'Granted'} ${action} on role '${roleKey}'.`,
+      ),
+    }));
+    return true;
+  };
+
+  const setUserRole = (userId: string, roleKey: string) => {
+    const d = can('org:manage_users', { orgId: state.organization.id });
+    if (!d.allowed) {
+      notify(d.reason, 'error');
+      return false;
+    }
+    const target = state.users.find((u) => u.id === userId);
+    if (!target) return false;
+    if (target.email.toLowerCase() === 'shubhampardhi24@gmail.com' && roleKey !== 'org_admin') {
+      notify('Super Admin (shubhampardhi24@gmail.com) must keep Org Admin role.', 'warning');
+      return false;
+    }
+    const prevRole = target.defaultRole;
+    setState((prev) => {
+      const filteredBindings = prev.roleBindings.filter(
+        (rb) => !(rb.userId === userId && rb.scopeType === 'org' && rb.scopeId === prev.organization.id),
+      );
+      const nextBindings =
+        roleKey === 'guest'
+          ? filteredBindings
+          : [
+              {
+                id: `rb-${Date.now()}`,
+                userId,
+                roleKey,
+                scopeType: 'org' as ScopeType,
+                scopeId: prev.organization.id,
+                grantedBy: currentUser.id,
+                createdAt: new Date().toISOString(),
+              },
+              ...filteredBindings,
+            ];
+      return {
+        ...prev,
+        users: prev.users.map((u) =>
+          u.id === userId ? { ...u, defaultRole: roleKey, isGuest: roleKey === 'guest' } : u,
+        ),
+        roleBindings: nextBindings,
+        auditLogs: appendAudit(
+          prev,
+          currentUser,
+          'user.role.updated',
+          'org',
+          prev.organization.id,
+          `Updated ${target.email} role: '${prevRole}' → '${roleKey}'.`,
+        ),
+      };
+    });
+    notify(`Updated ${target.fullName} → ${roleKey.replace('_', ' ')}`, 'success');
+    return true;
+  };
+
+  const addUser = (fullName: string, email: string, roleKey: string, department: string) => {
+    const d = can('org:manage_users', { orgId: state.organization.id });
+    if (!d.allowed) {
+      notify(d.reason, 'error');
+      return false;
+    }
+    const emailLower = email.trim().toLowerCase();
+    if (state.users.some((u) => u.email.toLowerCase() === emailLower)) {
+      notify('A user with this email already exists.', 'warning');
+      return false;
+    }
+    const initials = fullName.trim().split(/\s+/).map((p) => p[0]?.toUpperCase() ?? '').join('').slice(0, 2) || 'NU';
+    const id = `user-${Date.now().toString(36)}`;
+    const colors = ['bg-indigo-600', 'bg-emerald-600', 'bg-sky-600', 'bg-violet-600', 'bg-amber-600', 'bg-teal-600'];
+    const newUser: User = {
+      id,
+      organizationId: state.organization.id,
+      email: emailLower,
+      fullName: fullName.trim(),
+      initials,
+      title: roleKey === 'guest' ? 'Guest (Limited Access)' : department || 'Team Member',
+      department: department || 'General',
+      isGuest: roleKey === 'guest',
+      defaultRole: roleKey,
+      avatarColor: colors[state.users.length % colors.length],
+    };
+    setState((prev) => ({
+      ...prev,
+      users: [...prev.users, newUser],
+      roleBindings:
+        roleKey === 'guest'
+          ? prev.roleBindings
+          : [
+              {
+                id: `rb-${Date.now()}`,
+                userId: id,
+                roleKey,
+                scopeType: 'org',
+                scopeId: prev.organization.id,
+                grantedBy: currentUser.id,
+                createdAt: new Date().toISOString(),
+              },
+              ...prev.roleBindings,
+            ],
+      auditLogs: appendAudit(prev, currentUser, 'user.created', 'org', prev.organization.id, `Added user ${emailLower} with role '${roleKey}'.`),
+    }));
+    notify(`Added ${fullName} (${roleKey.replace('_', ' ')})`, 'success');
+    return true;
+  };
+
+  const deleteUser = (userId: string) => {
+    const d = can('org:manage_users', { orgId: state.organization.id });
+    if (!d.allowed) {
+      notify(d.reason, 'error');
+      return false;
+    }
+    const target = state.users.find((u) => u.id === userId);
+    if (!target) return false;
+    if (target.email.toLowerCase() === 'shubhampardhi24@gmail.com') {
+      notify('Super Admin (shubhampardhi24@gmail.com) cannot be deleted.', 'error');
+      return false;
+    }
+    if (target.id === currentUser.id) {
+      notify('You cannot delete your own active session user.', 'warning');
+      return false;
+    }
+    setState((prev) => ({
+      ...prev,
+      users: prev.users.filter((u) => u.id !== userId),
+      roleBindings: prev.roleBindings.filter((rb) => rb.userId !== userId),
+      resources: prev.resources.filter((r) => r.userId !== userId),
+      auditLogs: appendAudit(prev, currentUser, 'user.deleted', 'org', prev.organization.id, `Removed user ${target.email}.`),
+    }));
+    notify(`Removed user ${target.fullName}`, 'success');
+    return true;
+  };
+
+  const removeRoleBinding = (id: string) => {
+    const d = can('org:manage_users', { orgId: state.organization.id });
+    if (!d.allowed) {
+      notify(d.reason, 'error');
+      return false;
+    }
+    setState((prev) => ({
+      ...prev,
+      roleBindings: prev.roleBindings.filter((rb) => rb.id !== id),
+      auditLogs: appendAudit(prev, currentUser, 'role.binding.removed', 'org', state.organization.id, `Removed role binding ${id}.`),
     }));
     return true;
   };
@@ -913,6 +1304,9 @@ export function PlannerProvider({ children }: { children: React.ReactNode }) {
         moveProjectStage,
         approveProjectGate,
         toggleArchiveProject,
+        deleteProject,
+        createPortfolio,
+        deletePortfolio,
         addColumn,
         updateColumn,
         deleteColumn,
@@ -924,9 +1318,18 @@ export function PlannerProvider({ children }: { children: React.ReactNode }) {
         reviewTask,
         createRisk,
         updateRiskStatus,
+        deleteRisk,
         updateResource,
+        addResource,
+        deleteResource,
+        getAllRoles,
+        toggleRolePermission,
         createCustomRole,
+        setUserRole,
+        addUser,
+        deleteUser,
         addRoleBinding,
+        removeRoleBinding,
         addPolicyOverride,
         removePolicyOverride,
         addGuestShare,

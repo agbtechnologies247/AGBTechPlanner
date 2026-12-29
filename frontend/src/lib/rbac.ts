@@ -301,8 +301,12 @@ export function evaluatePermission(params: {
     resourceAssigneeId,
   } = params;
 
-  const allRoles = [...SYSTEM_ROLES, ...customRoles];
-  const rolePerms = (key: RoleKey) => new Set(allRoles.find((r) => r.key === key)?.permissions ?? []);
+  const rolePerms = (key: RoleKey) => {
+    const override = customRoles.find((r) => r.key === key);
+    if (override) return new Set(override.permissions);
+    const sys = SYSTEM_ROLES.find((r) => r.key === key);
+    return new Set(sys ? sys.permissions : []);
+  };
 
   // 1. Explicit DENY override always wins
   const deny = policyOverrides.find(

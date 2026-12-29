@@ -51,6 +51,7 @@ class MemoryStore {
   public boards: Board[] = clone(SEED_BOARDS);
   public tasks: Task[] = clone(SEED_TASKS);
   public customRoles: RoleDefinition[] = [];
+  public rolePermissionOverrides = new Map<string, string[]>();
   public roleBindings: RoleBinding[] = clone(SEED_ROLE_BINDINGS);
   public policyOverrides: PolicyOverride[] = clone(SEED_POLICY_OVERRIDES);
   public guestShares: GuestShare[] = clone(SEED_GUEST_SHARES);
@@ -61,7 +62,20 @@ class MemoryStore {
   public auditLogs: AuditLogEntry[] = clone(SEED_AUDIT_LOGS);
 
   getAllRoles(): RoleDefinition[] {
-    return [...SYSTEM_ROLES, ...this.customRoles];
+    return [...SYSTEM_ROLES, ...this.customRoles].map((r) => {
+      const overridden = this.rolePermissionOverrides.get(r.key);
+      return overridden ? { ...r, permissions: [...overridden] as RoleDefinition['permissions'] } : r;
+    });
+  }
+
+  setRolePermissions(roleKey: string, permissions: string[]): RoleDefinition | null {
+    const all = this.getAllRoles();
+    const role = all.find((r) => r.key === roleKey);
+    if (!role) return null;
+    this.rolePermissionOverrides.set(roleKey, permissions);
+    const custom = this.customRoles.find((r) => r.key === roleKey);
+    if (custom) custom.permissions = [...permissions] as RoleDefinition['permissions'];
+    return { ...role, permissions: [...permissions] as RoleDefinition['permissions'] };
   }
 
   getScopeChainForProject(projectId: string) {

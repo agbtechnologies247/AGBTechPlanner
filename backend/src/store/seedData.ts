@@ -30,6 +30,18 @@ export const SEED_ORG: Organization = {
 
 export const SEED_USERS: User[] = [
   {
+    id: 'user-shubham',
+    organizationId: ORG_ID,
+    email: 'shubhampardhi24@gmail.com',
+    fullName: 'Shubham Pardhi',
+    initials: 'SP',
+    title: 'Super Admin · Org Admin',
+    department: 'Executive',
+    isGuest: false,
+    defaultRole: 'org_admin',
+    emailVerified: true,
+  },
+  {
     id: 'user-ananya',
     organizationId: ORG_ID,
     email: 'ananya.sharma@agbtech.in',
@@ -534,6 +546,7 @@ export const SEED_TASKS: Task[] = [
 ];
 
 export const SEED_ROLE_BINDINGS: RoleBinding[] = [
+  { id: 'rb-super', organizationId: ORG_ID, userId: 'user-shubham', roleKey: 'org_admin', scopeType: 'org', scopeId: ORG_ID, grantedBy: 'system', createdAt: '2026-09-01T00:00:00Z' },
   { id: 'rb-1', organizationId: ORG_ID, userId: 'user-ananya', roleKey: 'org_admin', scopeType: 'org', scopeId: ORG_ID, grantedBy: 'system', createdAt: '2026-09-01T00:00:00Z' },
   { id: 'rb-2', organizationId: ORG_ID, userId: 'user-rohan', roleKey: 'portfolio_manager', scopeType: 'portfolio', scopeId: 'pf-core', grantedBy: 'user-ananya', createdAt: '2026-09-10T00:00:00Z' },
   // Notice: Priya is assigned ONLY to PF-CORE projects (UPI & PLS) — Vault & AI stay hidden unless org/portfolio scoped!

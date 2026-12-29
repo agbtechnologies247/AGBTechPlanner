@@ -12,10 +12,12 @@ import {
   ShieldBan,
   Share2,
   Trash2,
+  UserPlus,
+  Users,
   X,
 } from 'lucide-react';
 import { downloadFile, formatDateTime } from '@/lib/format';
-import { ACTION_GROUPS, ALL_ACTIONS, ROLE_POLICY_JSON_SCHEMA, SYSTEM_ROLES } from '@/lib/rbac';
+import { ACTION_GROUPS, ALL_ACTIONS, ROLE_POLICY_JSON_SCHEMA } from '@/lib/rbac';
 import { usePlanner } from '@/lib/store';
 import type { Action, ScopeType } from '@/lib/types';
 
@@ -24,21 +26,40 @@ export function RbacSecurityView() {
     state,
     can,
     notify,
+    getAllRoles,
+    toggleRolePermission,
     createCustomRole,
+    setUserRole,
+    addUser,
+    deleteUser,
+    addRoleBinding,
+    removeRoleBinding,
     addPolicyOverride,
     removePolicyOverride,
     addGuestShare,
     removeGuestShare,
   } = usePlanner();
 
-  const [tab, setTab] = useState<'matrix' | 'schema' | 'policies' | 'guests' | 'audit'>('matrix');
+  const [tab, setTab] = useState<'users' | 'matrix' | 'schema' | 'policies' | 'guests' | 'audit'>('matrix');
   const [copied, setCopied] = useState(false);
+
+  // Add User form
+  const [newUserName, setNewUserName] = useState('');
+  const [newUserEmail, setNewUserEmail] = useState('');
+  const [newUserRole, setNewUserRole] = useState('guest');
+  const [newUserDept, setNewUserDept] = useState('Delivery');
+
+  // Add Scoped Role Binding form
+  const [rbUser, setRbUser] = useState(state.users[0]?.id ?? '');
+  const [rbRole, setRbRole] = useState('project_manager');
+  const [rbScopeType, setRbScopeType] = useState<ScopeType>('project');
+  const [rbScopeId, setRbScopeId] = useState(state.projects[0]?.id ?? '');
 
   // Explicit deny override form
   const [ovUser, setOvUser] = useState('user-vikram');
   const [ovEffect, setOvEffect] = useState<'deny' | 'allow'>('deny');
   const [ovAction, setOvAction] = useState<Action>('task:delete');
-  const [ovScopeType, setOvScopeType] = useState<ScopeType>('project');
+  const [ovScopeType] = useState<ScopeType>('project');
   const [ovScopeId, setOvScopeId] = useState('proj-upi');
   const [ovReason, setOvReason] = useState('');
 
@@ -48,12 +69,13 @@ export function RbacSecurityView() {
 
   // Guest share form
   const [gsGuest, setGsGuest] = useState('user-ext-dev');
-  const [gsProject, setGsProject] = useState('proj-pulse');
+  const [gsProject, setGsProject] = useState(state.projects[0]?.id ?? 'proj-upi');
   const [gsComment, setGsComment] = useState(true);
   const [gsEdit, setGsEdit] = useState(false);
 
-  const allRoles = [...SYSTEM_ROLES, ...state.customRoles];
+  const allRoles = getAllRoles();
   const canManageRoles = can('org:create_custom_role', { orgId: state.organization.id }).allowed;
+  const canManageUsers = can('org:manage_users', { orgId: state.organization.id }).allowed;
   const canReadAudit = can('audit:read', { orgId: state.organization.id }).allowed;
   const canShareGuest = can('guest:share', { orgId: state.organization.id }).allowed;
 
@@ -66,23 +88,31 @@ export function RbacSecurityView() {
     overrides: state.policyOverrides.map(({ userId, effect, action, scopeType, scopeId, reason }) => ({ userId, effect, action, scopeType, scopeId, reason })),
   };
 
+  const scopeOptions =
+    rbScopeType === 'org'
+      ? [{ id: state.organization.id, label: `Org: ${state.organization.name}` }]
+      : rbScopeType === 'portfolio'
+        ? state.portfolios.map((pf) => ({ id: pf.id, label: `${pf.code} — ${pf.name}` }))
+        : state.projects.map((p) => ({ id: p.id, label: `${p.code} — ${p.name}` }));
+
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h1 className="text-lg font-semibold tracking-tight flex items-center gap-2">
-            <Shield className="w-5 h-5 text-indigo-500" /> Hierarchical RBAC, Policies & Immutable Audit
+            <Shield className="w-5 h-5 text-indigo-500" /> Hierarchical RBAC, Users &amp; Immutable Audit
           </h1>
           <p className="text-xs text-[var(--text-muted)]">
-            Nested scoping (<code className="font-mono">Org → Portfolio → Project → Board → Task</code>), least-privilege default deny, explicit deny overrides, and Separation of Duties.
+            Super Admin: <code className="font-mono text-[var(--text)]">shubhampardhi24@gmail.com</code> · New Google users default to <span className="font-semibold text-amber-600 dark:text-amber-400">Guest</span> until promoted.
           </p>
         </div>
         <div className="inline-flex flex-wrap rounded-lg border border-[var(--border)] bg-[var(--surface)] p-0.5 text-xs">
           {[
             ['matrix', 'Permission Matrix'],
-            ['schema', 'JSON Schema'],
+            ['users', 'Users & Roles'],
             ['policies', 'Custom Roles & Deny'],
             ['guests', 'Guest Shares'],
+            ['schema', 'JSON Schema'],
             ['audit', 'Audit Trail'],
           ].map(([k, label]) => (
             <button
@@ -98,60 +128,262 @@ export function RbacSecurityView() {
         </div>
       </div>
 
-      {/* 1. PERMISSION MATRIX */}
+      {/* 1. INTERACTIVE PERMISSION MATRIX */}
       {tab === 'matrix' && (
-        <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] overflow-hidden">
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-[11px] border-collapse">
-              <thead>
-                <tr className="border-b border-[var(--border)] bg-[var(--surface-muted)]/70">
-                  <th className="py-2.5 px-3 font-semibold sticky left-0 bg-[var(--surface-muted)] z-10 min-w-[200px]">
-                    Action / Permission
-                  </th>
-                  {allRoles.map((role) => (
-                    <th key={role.id} className="py-2.5 px-2 text-center font-semibold min-w-[92px]">
-                      <div className="truncate">{role.name}</div>
-                      {!role.isSystem && <span className="text-[9px] text-indigo-500 font-normal">Custom</span>}
+        <div className="space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="text-[var(--text-muted)]">
+              {canManageRoles
+                ? 'Click any cell below to grant or revoke that permission for the role — applies immediately to all current & newly added users.'
+                : 'Read-only matrix. Sign in as Super Admin / Org Admin to edit permissions.'}
+            </span>
+          </div>
+          <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-[11px] border-collapse">
+                <thead>
+                  <tr className="border-b border-[var(--border)] bg-[var(--surface-muted)]/70">
+                    <th className="py-2.5 px-3 font-semibold sticky left-0 bg-[var(--surface-muted)] z-10 min-w-[205px]">
+                      Action / Permission
                     </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[var(--border)]">
-                {ACTION_GROUPS.map((group) => (
-                  <React.Fragment key={group.label}>
-                    <tr className="bg-[var(--surface-muted)]/35">
-                      <td colSpan={allRoles.length + 1} className="py-1.5 px-3 text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
-                        {group.label}
-                      </td>
-                    </tr>
-                    {group.actions.map((act) => (
-                      <tr key={act} className="hover:bg-[var(--surface-muted)]/30">
-                        <td className="py-1.5 px-3 font-mono text-[11px] sticky left-0 bg-[var(--surface)]">{act}</td>
-                        {allRoles.map((role) => {
-                          const has = role.permissions.includes(act);
-                          return (
-                            <td key={role.id} className="py-1.5 px-2 text-center">
-                              {has ? (
-                                <span className="inline-flex items-center justify-center w-5 h-5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
-                                  <Check className="w-3 h-3" />
-                                </span>
-                              ) : (
-                                <span className="text-[var(--text-muted)]/40">—</span>
-                              )}
-                            </td>
-                          );
-                        })}
-                      </tr>
+                    {allRoles.map((role) => (
+                      <th key={role.id} className="py-2.5 px-2 text-center font-semibold min-w-[96px]">
+                        <div className="truncate">{role.name}</div>
+                        <div className="text-[9px] font-mono text-[var(--text-muted)] font-normal">
+                          {role.permissions.length} perms{!role.isSystem ? ' · custom' : ''}
+                        </div>
+                      </th>
                     ))}
-                  </React.Fragment>
-                ))}
-              </tbody>
-            </table>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--border)]">
+                  {ACTION_GROUPS.map((group) => (
+                    <React.Fragment key={group.label}>
+                      <tr className="bg-[var(--surface-muted)]/35">
+                        <td colSpan={allRoles.length + 1} className="py-1.5 px-3 text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
+                          {group.label}
+                        </td>
+                      </tr>
+                      {group.actions.map((act) => (
+                        <tr key={act} className="hover:bg-[var(--surface-muted)]/30">
+                          <td className="py-1.5 px-3 font-mono text-[11px] sticky left-0 bg-[var(--surface)]">{act}</td>
+                          {allRoles.map((role) => {
+                            const has = role.permissions.includes(act);
+                            const isLockedCore =
+                              role.key === 'org_admin' &&
+                              ['org:manage_users', 'org:create_custom_role', 'org:manage_settings'].includes(act);
+                            return (
+                              <td key={role.id} className="py-1.5 px-2 text-center">
+                                <button
+                                  type="button"
+                                  disabled={!canManageRoles || isLockedCore}
+                                  onClick={() => toggleRolePermission(role.key, act)}
+                                  title={
+                                    isLockedCore
+                                      ? 'Locked core Org Admin permission'
+                                      : canManageRoles
+                                        ? `${has ? 'Revoke' : 'Grant'} ${act} for ${role.name}`
+                                        : role.name
+                                  }
+                                  className={`inline-flex items-center justify-center w-6 h-6 rounded-full transition-colors ${
+                                    has
+                                      ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/25'
+                                      : 'bg-transparent text-[var(--text-muted)]/40 hover:bg-[var(--surface-muted)] hover:text-[var(--text)]'
+                                  } ${!canManageRoles || isLockedCore ? 'cursor-default opacity-80' : 'cursor-pointer'}`}
+                                >
+                                  {has ? <Check className="w-3.5 h-3.5" /> : <span className="text-xs leading-none">—</span>}
+                                </button>
+                              </td>
+                            );
+                          })}
+                        </tr>
+                      ))}
+                    </React.Fragment>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           </div>
         </div>
       )}
 
-      {/* 2. JSON SCHEMA & LIVE POLICY */}
+      {/* 2. USERS, ROLE ASSIGNMENT & SCOPED BINDINGS */}
+      {tab === 'users' && (
+        <div className="space-y-4 text-xs">
+          <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] overflow-hidden">
+            <div className="px-4 py-2.5 border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-2 bg-[var(--surface-muted)]/50">
+              <span className="font-semibold flex items-center gap-1.5">
+                <Users className="w-4 h-4 text-indigo-500" /> Workspace Users &amp; Default Roles ({state.users.length})
+              </span>
+              <span className="text-[11px] text-[var(--text-muted)]">
+                Promote new Google Guest users here — changes take effect immediately.
+              </span>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-[var(--border)] text-[10px] uppercase text-[var(--text-muted)] bg-[var(--surface-muted)]/30">
+                    <th className="py-2 px-3">User</th>
+                    <th className="py-2 px-3">Email</th>
+                    <th className="py-2 px-3">Department</th>
+                    <th className="py-2 px-3">Role</th>
+                    <th className="py-2 px-3 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--border)]">
+                  {state.users.map((u) => {
+                    const isSuper = u.email.toLowerCase() === 'shubhampardhi24@gmail.com';
+                    return (
+                      <tr key={u.id} className="hover:bg-[var(--surface-muted)]/30">
+                        <td className="py-2.5 px-3">
+                          <div className="flex items-center gap-2">
+                            <span className={`w-6 h-6 rounded-full ${u.avatarColor} text-white text-[10px] font-semibold flex items-center justify-center shrink-0`}>
+                              {u.initials}
+                            </span>
+                            <span className="font-medium">{u.fullName}</span>
+                            {isSuper && (
+                              <span className="px-1.5 py-0.5 rounded text-[9px] font-bold uppercase bg-indigo-500/15 text-indigo-600 dark:text-indigo-300">
+                                Super Admin
+                              </span>
+                            )}
+                            {u.isGuest && !isSuper && (
+                              <span className="px-1.5 py-0.5 rounded text-[9px] font-bold uppercase bg-amber-500/15 text-amber-600 dark:text-amber-300">
+                                Guest
+                              </span>
+                            )}
+                          </div>
+                        </td>
+                        <td className="py-2.5 px-3 font-mono text-[11px] text-[var(--text-muted)]">{u.email}</td>
+                        <td className="py-2.5 px-3 text-[var(--text-muted)]">{u.department}</td>
+                        <td className="py-2.5 px-3">
+                          <select
+                            disabled={!canManageUsers || isSuper}
+                            value={u.defaultRole}
+                            onChange={(e) => setUserRole(u.id, e.target.value)}
+                            className="px-2 py-1 rounded border border-[var(--border)] bg-[var(--bg)] text-[11px] font-medium disabled:opacity-60"
+                          >
+                            {allRoles.map((r) => (
+                              <option key={r.key} value={r.key}>{r.name}</option>
+                            ))}
+                          </select>
+                        </td>
+                        <td className="py-2.5 px-3 text-right">
+                          {canManageUsers && !isSuper ? (
+                            <button
+                              onClick={() => {
+                                if (window.confirm(`Delete user ${u.fullName} (${u.email})?`)) deleteUser(u.id);
+                              }}
+                              title="Delete User"
+                              className="p-1.5 rounded hover:bg-rose-500/10 text-[var(--text-muted)] hover:text-rose-500"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          ) : (
+                            <span className="text-[10px] text-[var(--text-muted)]">Protected</span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {canManageUsers && (
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              {/* Add User */}
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (!newUserName.trim() || !newUserEmail.trim()) return;
+                  if (addUser(newUserName.trim(), newUserEmail.trim(), newUserRole, newUserDept.trim())) {
+                    setNewUserName('');
+                    setNewUserEmail('');
+                  }
+                }}
+                className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4 space-y-3"
+              >
+                <h3 className="text-sm font-semibold flex items-center gap-1.5">
+                  <UserPlus className="w-4 h-4 text-indigo-500" /> Add / Pre-Provision User
+                </h3>
+                <div className="grid grid-cols-2 gap-2">
+                  <input required value={newUserName} onChange={(e) => setNewUserName(e.target.value)} placeholder="Full name" className="px-2.5 py-1.5 rounded border border-[var(--border)] bg-[var(--bg)]" />
+                  <input required type="email" value={newUserEmail} onChange={(e) => setNewUserEmail(e.target.value)} placeholder="email@company.com" className="px-2.5 py-1.5 rounded border border-[var(--border)] bg-[var(--bg)]" />
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <select value={newUserRole} onChange={(e) => setNewUserRole(e.target.value)} className="px-2 py-1.5 rounded border border-[var(--border)] bg-[var(--bg)]">
+                    {allRoles.map((r) => (
+                      <option key={r.key} value={r.key}>{r.name}</option>
+                    ))}
+                  </select>
+                  <input value={newUserDept} onChange={(e) => setNewUserDept(e.target.value)} placeholder="Department" className="px-2.5 py-1.5 rounded border border-[var(--border)] bg-[var(--bg)]" />
+                </div>
+                <button type="submit" className="px-3 py-1.5 rounded bg-indigo-600 text-white font-medium hover:bg-indigo-700">
+                  Add User
+                </button>
+              </form>
+
+              {/* Scoped Role Bindings */}
+              <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4 space-y-3">
+                <h3 className="text-sm font-semibold">Assign Scoped Role Binding</h3>
+                <div className="grid grid-cols-2 gap-2">
+                  <select value={rbUser} onChange={(e) => setRbUser(e.target.value)} className="px-2 py-1.5 rounded border border-[var(--border)] bg-[var(--bg)]">
+                    {state.users.map((u) => <option key={u.id} value={u.id}>{u.fullName}</option>)}
+                  </select>
+                  <select value={rbRole} onChange={(e) => setRbRole(e.target.value)} className="px-2 py-1.5 rounded border border-[var(--border)] bg-[var(--bg)]">
+                    {allRoles.map((r) => <option key={r.key} value={r.key}>{r.name}</option>)}
+                  </select>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <select
+                    value={rbScopeType}
+                    onChange={(e) => {
+                      const nextType = e.target.value as ScopeType;
+                      setRbScopeType(nextType);
+                      if (nextType === 'org') setRbScopeId(state.organization.id);
+                      else if (nextType === 'portfolio') setRbScopeId(state.portfolios[0]?.id ?? '');
+                      else setRbScopeId(state.projects[0]?.id ?? '');
+                    }}
+                    className="px-2 py-1.5 rounded border border-[var(--border)] bg-[var(--bg)]"
+                  >
+                    <option value="org">Organization</option>
+                    <option value="portfolio">Portfolio</option>
+                    <option value="project">Project</option>
+                  </select>
+                  <select value={rbScopeId} onChange={(e) => setRbScopeId(e.target.value)} className="px-2 py-1.5 rounded border border-[var(--border)] bg-[var(--bg)]">
+                    {scopeOptions.map((o) => <option key={o.id} value={o.id}>{o.label}</option>)}
+                  </select>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => rbUser && rbScopeId && addRoleBinding(rbUser, rbRole, rbScopeType, rbScopeId)}
+                  className="px-3 py-1.5 rounded bg-indigo-600 text-white font-medium hover:bg-indigo-700"
+                >
+                  Grant Binding
+                </button>
+                <div className="max-h-36 overflow-y-auto divide-y divide-[var(--border)] border border-[var(--border)] rounded-lg">
+                  {state.roleBindings.slice(0, 12).map((rb) => {
+                    const u = state.users.find((x) => x.id === rb.userId);
+                    return (
+                      <div key={rb.id} className="px-2.5 py-1.5 flex items-center justify-between text-[11px]">
+                        <span className="truncate">
+                          <strong>{u?.fullName.split(' ')[0] ?? rb.userId}</strong> → <code className="font-mono">{rb.roleKey}</code> @ {rb.scopeType}:{rb.scopeId}
+                        </span>
+                        <button onClick={() => removeRoleBinding(rb.id)} className="text-[var(--text-muted)] hover:text-rose-500 ml-2">
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* 3. JSON SCHEMA & LIVE POLICY */}
       {tab === 'schema' && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
           <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] overflow-hidden flex flex-col">
@@ -199,10 +431,9 @@ export function RbacSecurityView() {
         </div>
       )}
 
-      {/* 3. CUSTOM ROLES & EXPLICIT DENY OVERRIDES */}
+      {/* 4. CUSTOM ROLES & EXPLICIT DENY OVERRIDES */}
       {tab === 'policies' && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          {/* Explicit Deny Overrides */}
           <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4 space-y-3 text-xs">
             <h3 className="text-sm font-semibold flex items-center gap-1.5">
               <ShieldBan className="w-4 h-4 text-rose-500" /> Explicit Deny / Allow Overrides
@@ -265,7 +496,6 @@ export function RbacSecurityView() {
             )}
           </div>
 
-          {/* Custom Role Builder */}
           <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4 space-y-3 text-xs">
             <h3 className="text-sm font-semibold flex items-center gap-1.5">
               <Plus className="w-4 h-4 text-indigo-500" /> Custom Role Builder
@@ -307,7 +537,7 @@ export function RbacSecurityView() {
         </div>
       )}
 
-      {/* 4. GUEST SHARES */}
+      {/* 5. GUEST SHARES */}
       {tab === 'guests' && (
         <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4 space-y-4 text-xs">
           <div>
@@ -362,7 +592,7 @@ export function RbacSecurityView() {
         </div>
       )}
 
-      {/* 5. IMMUTABLE AUDIT TRAIL */}
+      {/* 6. IMMUTABLE AUDIT TRAIL */}
       {tab === 'audit' && (
         <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] overflow-hidden">
           {!canReadAudit ? (

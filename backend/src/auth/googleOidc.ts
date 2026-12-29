@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { config } from '../config.js';
+import { config, isSuperAdminEmail } from '../config.js';
 import { memoryStore } from '../store/memoryStore.js';
 import type { User } from '../types.js';
 
@@ -211,12 +211,34 @@ export function resolveOrProvisionGoogleUser(claims: {
     };
   }
 
+  const isSuperAdmin = isSuperAdminEmail(emailLower);
+
   // 1. Existing user mapped by google_sub
   const bySub = memoryStore.users.find((u) => u.googleSub === claims.sub);
   if (bySub) {
     bySub.lastLoginAt = new Date().toISOString();
     bySub.avatarUrl = claims.picture ?? bySub.avatarUrl ?? null;
-    memoryStore.appendAudit(bySub.id, bySub.defaultRole, 'auth.google.login', 'org', bySub.organizationId, `${bySub.email} signed in via Google OIDC.`);
+    if (isSuperAdmin) {
+      bySub.defaultRole = 'org_admin';
+      bySub.isGuest = false;
+      bySub.title = 'Super Admin · Org Admin';
+      const hasOrgAdmin = memoryStore.roleBindings.some(
+        (b) => b.userId === bySub.id && b.roleKey === 'org_admin' && b.scopeType === 'org',
+      );
+      if (!hasOrgAdmin) {
+        memoryStore.roleBindings.push({
+          id: `rb-super-${crypto.randomUUID().slice(0, 6)}`,
+          organizationId: bySub.organizationId,
+          userId: bySub.id,
+          roleKey: 'org_admin',
+          scopeType: 'org',
+          scopeId: bySub.organizationId,
+          grantedBy: 'system',
+          createdAt: new Date().toISOString(),
+        });
+      }
+    }
+    memoryStore.appendAudit(bySub.id, bySub.defaultRole, 'auth.google.login', 'org', bySub.organizationId, `${bySub.email} signed in via Google.`);
     return { user: bySub, outcome: 'signed_in' };
   }
 
@@ -230,6 +252,26 @@ export function resolveOrProvisionGoogleUser(claims: {
     byEmail.emailVerified = true;
     byEmail.avatarUrl = claims.picture ?? byEmail.avatarUrl ?? null;
     byEmail.lastLoginAt = new Date().toISOString();
+    if (isSuperAdmin) {
+      byEmail.defaultRole = 'org_admin';
+      byEmail.isGuest = false;
+      byEmail.title = 'Super Admin · Org Admin';
+      const hasOrgAdmin = memoryStore.roleBindings.some(
+        (b) => b.userId === byEmail.id && b.roleKey === 'org_admin' && b.scopeType === 'org',
+      );
+      if (!hasOrgAdmin) {
+        memoryStore.roleBindings.push({
+          id: `rb-super-${crypto.randomUUID().slice(0, 6)}`,
+          organizationId: byEmail.organizationId,
+          userId: byEmail.id,
+          roleKey: 'org_admin',
+          scopeType: 'org',
+          scopeId: byEmail.organizationId,
+          grantedBy: 'system',
+          createdAt: new Date().toISOString(),
+        });
+      }
+    }
     memoryStore.appendAudit(
       byEmail.id,
       byEmail.defaultRole,
@@ -241,7 +283,9 @@ export function resolveOrProvisionGoogleUser(claims: {
     return { user: byEmail, outcome: 'linked_existing' };
   }
 
-  // 3. Provision new user with least-privilege default (or Org Admin of their new personal workspace in Postgres)
+  // 3. Provision new user:
+  //    - SUPER_ADMIN_EMAILS (shubhampardhi24@gmail.com) -> full Org Admin
+  //    - Everyone else -> strictly LEAST-PRIVILEGE 'guest' until Admin promotes them!
   const displayName = claims.name?.trim() || emailLower.split('@')[0];
   const initials = displayName
     .split(/\s+/)
@@ -256,10 +300,10 @@ export function resolveOrProvisionGoogleUser(claims: {
     email: emailLower,
     fullName: displayName,
     initials,
-    title: 'Workspace Member (Google SSO)',
-    department: 'General',
-    isGuest: false,
-    defaultRole: 'org_admin',
+    title: isSuperAdmin ? 'Super Admin · Org Admin' : 'Guest (Pending Role Assignment)',
+    department: isSuperAdmin ? 'Executive' : 'External / New',
+    isGuest: !isSuperAdmin,
+    defaultRole: isSuperAdmin ? 'org_admin' : 'guest',
     googleSub: claims.sub,
     emailVerified: true,
     avatarUrl: claims.picture ?? null,
@@ -267,23 +311,25 @@ export function resolveOrProvisionGoogleUser(claims: {
   };
 
   memoryStore.users.push(newUser);
-  memoryStore.roleBindings.push({
-    id: `rb-g-${crypto.randomUUID().slice(0, 6)}`,
-    organizationId: memoryStore.organization.id,
-    userId: newUserId,
-    roleKey: 'org_admin',
-    scopeType: 'org',
-    scopeId: memoryStore.organization.id,
-    grantedBy: 'google_oidc',
-    createdAt: new Date().toISOString(),
-  });
+  if (isSuperAdmin) {
+    memoryStore.roleBindings.push({
+      id: `rb-g-${crypto.randomUUID().slice(0, 6)}`,
+      organizationId: memoryStore.organization.id,
+      userId: newUserId,
+      roleKey: 'org_admin',
+      scopeType: 'org',
+      scopeId: memoryStore.organization.id,
+      grantedBy: 'system',
+      createdAt: new Date().toISOString(),
+    });
+  }
   memoryStore.appendAudit(
     newUserId,
     newUser.defaultRole,
     'auth.google.provisioned',
     'org',
     memoryStore.organization.id,
-    `Provisioned new account ${newUser.email} via Google OIDC signup.`,
+    `Provisioned new account ${newUser.email} with default role '${newUser.defaultRole}' via Google sign-in.`,
   );
 
   return { user: newUser, outcome: 'created_new' };

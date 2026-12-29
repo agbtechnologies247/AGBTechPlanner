@@ -11,6 +11,7 @@ import {
   Plus,
   Search,
   ShieldAlert,
+  Trash2,
   TrendingUp,
   Users,
   X,
@@ -58,7 +59,16 @@ export function PortfolioDashboard({
     createProject,
     updateProjectStatus,
     toggleArchiveProject,
+    deleteProject,
+    createPortfolio,
+    deletePortfolio,
   } = usePlanner();
+
+  const [showCreatePf, setShowCreatePf] = useState(false);
+  const [pfCode, setPfCode] = useState('');
+  const [pfName, setPfName] = useState('');
+  const [pfDesc, setPfDesc] = useState('');
+  const [pfBudget, setPfBudget] = useState('15000000');
 
   const [ownerFilter, setOwnerFilter] = useState('all');
   const [statusFilter, setStatusFilter] = useState('all');
@@ -337,6 +347,7 @@ export function PortfolioDashboard({
                 const burnPct = p.budgetInr > 0 ? Math.round((p.actualSpendInr / p.budgetInr) * 100) : 0;
                 const canManage = can('project:manage', { orgId: p.organizationId, portfolioId: p.portfolioId, projectId: p.id }).allowed;
                 const canArchive = can('portfolio:archive_project', { orgId: p.organizationId, portfolioId: p.portfolioId, projectId: p.id }).allowed;
+                const canDeleteProj = can('project:delete', { orgId: p.organizationId, portfolioId: p.portfolioId, projectId: p.id }).allowed;
 
                 return (
                   <tr key={p.id} className={`hover:bg-[var(--surface-muted)]/50 transition-colors ${p.isArchived ? 'opacity-60' : ''}`}>
@@ -443,6 +454,19 @@ export function PortfolioDashboard({
                             <Archive className="w-3.5 h-3.5" />
                           </button>
                         )}
+                        {canDeleteProj && (
+                          <button
+                            onClick={() => {
+                              if (window.confirm(`Permanently delete project ${p.code} (${p.name}) and all its boards/tasks?`)) {
+                                deleteProject(p.id);
+                              }
+                            }}
+                            title="Delete Project"
+                            className="p-1.5 rounded hover:bg-rose-500/10 text-[var(--text-muted)] hover:text-rose-500"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                       </div>
                     </td>
                   </tr>
@@ -461,32 +485,100 @@ export function PortfolioDashboard({
       </div>
 
       {/* Portfolio Rollup Mini Cards */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-        {state.portfolios.map((pf) => {
-          const pfProjects = activeProjects.filter((p) => p.portfolioId === pf.id);
-          if (pfProjects.length === 0 && currentUser.isGuest) return null;
-          const spend = pfProjects.reduce((a, p) => a + p.actualSpendInr, 0);
-          const avgComp = pfProjects.length
-            ? Math.round(pfProjects.reduce((a, p) => a + getProjectCompletion(p.id), 0) / pfProjects.length)
-            : 0;
-          return (
-            <div key={pf.id} className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3.5 flex items-center justify-between gap-4">
-              <div>
-                <div className="flex items-center gap-2">
-                  <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-indigo-500/10 text-indigo-600 dark:text-indigo-300 font-semibold">{pf.code}</span>
-                  <h3 className="text-xs font-semibold">{pf.name}</h3>
+      <div className="space-y-2">
+        <div className="flex items-center justify-between">
+          <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">Portfolios</h2>
+          {can('org:manage_settings', { orgId: state.organization.id }).allowed && (
+            <button
+              onClick={() => setShowCreatePf(true)}
+              className="px-2 py-1 text-[11px] font-medium rounded-md border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--surface-muted)] flex items-center gap-1"
+            >
+              <Plus className="w-3 h-3" /> New Portfolio
+            </button>
+          )}
+        </div>
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          {state.portfolios.map((pf) => {
+            const pfProjects = activeProjects.filter((p) => p.portfolioId === pf.id);
+            if (pfProjects.length === 0 && currentUser.isGuest) return null;
+            const spend = pfProjects.reduce((a, p) => a + p.actualSpendInr, 0);
+            const avgComp = pfProjects.length
+              ? Math.round(pfProjects.reduce((a, p) => a + getProjectCompletion(p.id), 0) / pfProjects.length)
+              : 0;
+            const canDeletePf = can('org:manage_settings', { orgId: state.organization.id }).allowed;
+            return (
+              <div key={pf.id} className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3.5 flex items-start justify-between gap-4">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-indigo-500/10 text-indigo-600 dark:text-indigo-300 font-semibold">{pf.code}</span>
+                    <h3 className="text-xs font-semibold truncate">{pf.name}</h3>
+                  </div>
+                  <p className="text-[11px] text-[var(--text-muted)] mt-1">{pf.description}</p>
+                  <div className="mt-2 flex items-center gap-3 text-[11px] tabular-nums">
+                    <span className="flex items-center gap-1"><CheckCircle2 className="w-3 h-3 text-emerald-500" /> {pfProjects.length} projects</span>
+                    <span className="flex items-center gap-1"><TrendingUp className="w-3 h-3 text-indigo-500" /> {avgComp}% avg</span>
+                    <span className="text-[var(--text-muted)]">{formatINR(spend)} / {formatINR(pf.budgetInr)}</span>
+                  </div>
                 </div>
-                <p className="text-[11px] text-[var(--text-muted)] mt-1">{pf.description}</p>
-                <div className="mt-2 flex items-center gap-3 text-[11px] tabular-nums">
-                  <span className="flex items-center gap-1"><CheckCircle2 className="w-3 h-3 text-emerald-500" /> {pfProjects.length} projects</span>
-                  <span className="flex items-center gap-1"><TrendingUp className="w-3 h-3 text-indigo-500" /> {avgComp}% avg</span>
-                  <span className="text-[var(--text-muted)]">{formatINR(spend)} / {formatINR(pf.budgetInr)}</span>
-                </div>
+                {canDeletePf && (
+                  <button
+                    onClick={() => {
+                      if (window.confirm(`Delete portfolio ${pf.code} (${pf.name}) and all child projects/tasks?`)) {
+                        deletePortfolio(pf.id);
+                      }
+                    }}
+                    title="Delete Portfolio"
+                    className="p-1.5 rounded hover:bg-rose-500/10 text-[var(--text-muted)] hover:text-rose-500 shrink-0"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                )}
               </div>
-            </div>
-          );
-        })}
+            );
+          })}
+        </div>
       </div>
+
+      {/* Create Portfolio Modal */}
+      {showCreatePf && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 backdrop-blur-[2px] p-4" onClick={() => setShowCreatePf(false)}>
+          <form
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!pfCode.trim() || !pfName.trim()) return;
+              const ok = createPortfolio(pfCode.trim(), pfName.trim(), pfDesc.trim(), Number(pfBudget) || 0);
+              if (ok) {
+                setPfCode('');
+                setPfName('');
+                setPfDesc('');
+                setShowCreatePf(false);
+              }
+            }}
+            className="w-full max-w-md rounded-xl border border-[var(--border)] bg-[var(--surface)] shadow-2xl overflow-hidden text-xs"
+          >
+            <div className="flex items-center justify-between px-4 py-3 border-b border-[var(--border)]">
+              <h3 className="text-sm font-semibold">Create Portfolio</h3>
+              <button type="button" onClick={() => setShowCreatePf(false)} className="p-1 rounded hover:bg-[var(--surface-muted)]"><X className="w-4 h-4" /></button>
+            </div>
+            <div className="p-4 space-y-3">
+              <div className="grid grid-cols-3 gap-2">
+                <input required value={pfCode} onChange={(e) => setPfCode(e.target.value.toUpperCase())} placeholder="PF-AI" className="px-2.5 py-1.5 rounded border border-[var(--border)] bg-[var(--bg)] font-mono uppercase" />
+                <input required value={pfName} onChange={(e) => setPfName(e.target.value)} placeholder="Portfolio Name" className="col-span-2 px-2.5 py-1.5 rounded border border-[var(--border)] bg-[var(--bg)]" />
+              </div>
+              <textarea rows={2} value={pfDesc} onChange={(e) => setPfDesc(e.target.value)} placeholder="Strategic objective / scope" className="w-full px-2.5 py-1.5 rounded border border-[var(--border)] bg-[var(--bg)]" />
+              <label className="block">
+                <span className="text-[10px] text-[var(--text-muted)]">Budget (INR)</span>
+                <input type="number" min={0} value={pfBudget} onChange={(e) => setPfBudget(e.target.value)} className="mt-0.5 w-full px-2.5 py-1.5 rounded border border-[var(--border)] bg-[var(--bg)]" />
+              </label>
+            </div>
+            <div className="flex justify-end gap-2 px-4 py-3 border-t border-[var(--border)] bg-[var(--surface-muted)]/50">
+              <button type="button" onClick={() => setShowCreatePf(false)} className="px-3 py-1.5 rounded border border-[var(--border)]">Cancel</button>
+              <button type="submit" className="px-3 py-1.5 rounded bg-indigo-600 text-white font-medium hover:bg-indigo-700">Create Portfolio</button>
+            </div>
+          </form>
+        </div>
+      )}
 
       {/* Create Project Modal */}
       {showCreate && (

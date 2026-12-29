@@ -50,7 +50,7 @@ function checkPerm(
     roleBindings: memoryStore.roleBindings,
     policyOverrides: memoryStore.policyOverrides,
     guestShares: memoryStore.guestShares,
-    customRoles: memoryStore.customRoles,
+    customRoles: memoryStore.getAllRoles(),
     resourceAuthorId: extra?.resourceAuthorId,
     resourceAssigneeId: extra?.resourceAssigneeId,
   });
@@ -455,8 +455,191 @@ apiRouter.get('/audit-logs', (req: AuthenticatedRequest, res) => {
 apiRouter.get('/rbac/matrix', (_req, res) => {
   res.json({
     actions: ALL_ACTIONS,
-    roles: [...SYSTEM_ROLES, ...memoryStore.customRoles],
+    roles: memoryStore.getAllRoles(),
   });
+});
+
+// Delete Project (cascades board, tasks, milestones, risks)
+apiRouter.delete('/projects/:id', (req: AuthenticatedRequest, res) => {
+  const user = req.auth!.user;
+  const projectId = String(req.params.id);
+  const idx = memoryStore.projects.findIndex((p) => p.id === projectId);
+  if (idx === -1) {
+    res.status(404).json({ error: 'not_found' });
+    return;
+  }
+  const project = memoryStore.projects[idx];
+  const perm = checkPerm(user, 'project:delete', 'project', project.id, {
+    orgId: project.organizationId,
+    portfolioId: project.portfolioId,
+    projectId: project.id,
+  });
+  if (!perm.allowed) return deny(res, perm);
+
+  memoryStore.projects.splice(idx, 1);
+  memoryStore.boards = memoryStore.boards.filter((b) => b.projectId !== projectId);
+  memoryStore.tasks = memoryStore.tasks.filter((t) => t.projectId !== projectId);
+  memoryStore.milestones = memoryStore.milestones.filter((m) => m.projectId !== projectId);
+  memoryStore.risks = memoryStore.risks.filter((r) => r.projectId !== projectId);
+  memoryStore.roleBindings = memoryStore.roleBindings.filter((rb) => !(rb.scopeType === 'project' && rb.scopeId === projectId));
+  memoryStore.appendAudit(user.id, user.defaultRole, 'project.deleted', 'project', projectId, `Deleted project ${project.code} (${project.name}) and child items.`);
+  res.json({ deleted: true, id: projectId });
+});
+
+// Delete Portfolio (cascades child projects, boards, tasks)
+apiRouter.delete('/portfolios/:id', (req: AuthenticatedRequest, res) => {
+  const user = req.auth!.user;
+  const portfolioId = String(req.params.id);
+  const idx = memoryStore.portfolios.findIndex((pf) => pf.id === portfolioId);
+  if (idx === -1) {
+    res.status(404).json({ error: 'not_found' });
+    return;
+  }
+  const perm = checkPerm(user, 'org:manage_settings', 'org', user.organizationId, { orgId: user.organizationId });
+  if (!perm.allowed) return deny(res, perm);
+
+  const pf = memoryStore.portfolios[idx];
+  const childProjectIds = new Set(memoryStore.projects.filter((p) => p.portfolioId === portfolioId).map((p) => p.id));
+  memoryStore.portfolios.splice(idx, 1);
+  memoryStore.projects = memoryStore.projects.filter((p) => p.portfolioId !== portfolioId);
+  memoryStore.boards = memoryStore.boards.filter((b) => !b.projectId || !childProjectIds.has(b.projectId));
+  memoryStore.tasks = memoryStore.tasks.filter((t) => !childProjectIds.has(t.projectId));
+  memoryStore.milestones = memoryStore.milestones.filter((m) => !childProjectIds.has(m.projectId));
+  memoryStore.risks = memoryStore.risks.filter((r) => !childProjectIds.has(r.projectId));
+  memoryStore.appendAudit(user.id, user.defaultRole, 'portfolio.deleted', 'portfolio', portfolioId, `Deleted portfolio ${pf.code} (${pf.name}).`);
+  res.json({ deleted: true, id: portfolioId });
+});
+
+// Delete Resource profile
+apiRouter.delete('/resources/:userId', (req: AuthenticatedRequest, res) => {
+  const user = req.auth!.user;
+  const targetUserId = String(req.params.userId);
+  const perm = checkPerm(user, 'resource:edit', 'org', user.organizationId, { orgId: user.organizationId });
+  if (!perm.allowed) return deny(res, perm);
+  const idx = memoryStore.resources.findIndex((r) => r.userId === targetUserId);
+  if (idx === -1) {
+    res.status(404).json({ error: 'not_found' });
+    return;
+  }
+  memoryStore.resources.splice(idx, 1);
+  memoryStore.appendAudit(user.id, user.defaultRole, 'resource.deleted', 'org', user.organizationId, `Removed resource capacity profile for ${targetUserId}.`);
+  res.json({ deleted: true, userId: targetUserId });
+});
+
+// Delete Risk / Decision
+apiRouter.delete('/risks/:id', (req: AuthenticatedRequest, res) => {
+  const user = req.auth!.user;
+  const riskId = String(req.params.id);
+  const idx = memoryStore.risks.findIndex((r) => r.id === riskId);
+  if (idx === -1) {
+    res.status(404).json({ error: 'not_found' });
+    return;
+  }
+  const risk = memoryStore.risks[idx];
+  const perm = checkPerm(user, 'risk:manage', 'project', risk.projectId, memoryStore.getScopeChainForProject(risk.projectId));
+  if (!perm.allowed) return deny(res, perm);
+  memoryStore.risks.splice(idx, 1);
+  memoryStore.appendAudit(user.id, user.defaultRole, 'risk.deleted', 'project', risk.projectId, `Deleted ${risk.entryType}: ${risk.title}`);
+  res.json({ deleted: true, id: riskId });
+});
+
+// Update Role Permissions directly from Permission Matrix
+apiRouter.patch('/rbac/roles/:key/permissions', (req: AuthenticatedRequest, res) => {
+  const user = req.auth!.user;
+  const roleKey = String(req.params.key);
+  const perm = checkPerm(user, 'org:create_custom_role', 'org', user.organizationId, { orgId: user.organizationId });
+  if (!perm.allowed) return deny(res, perm);
+
+  const parsed = z.object({ permissions: z.array(z.string()) }).safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'validation_error' });
+    return;
+  }
+  const safePerms =
+    roleKey === 'org_admin'
+      ? Array.from(new Set([...parsed.data.permissions, 'org:manage_users', 'org:create_custom_role', 'org:manage_settings']))
+      : parsed.data.permissions;
+
+  const updated = memoryStore.setRolePermissions(roleKey, safePerms);
+  if (!updated) {
+    res.status(404).json({ error: 'role_not_found' });
+    return;
+  }
+  memoryStore.appendAudit(user.id, user.defaultRole, 'role.permissions.updated', 'org', user.organizationId, `Updated permissions for role '${roleKey}' (${safePerms.length} actions).`);
+  eventBus.publish(user.organizationId, 'rbac.changed', 'role', roleKey, { role: updated });
+  res.json(updated);
+});
+
+// Promote / assign primary role to any user (e.g. Guest -> Member / PM / Org Admin)
+apiRouter.post('/rbac/users/:id/role', (req: AuthenticatedRequest, res) => {
+  const user = req.auth!.user;
+  const targetUserId = String(req.params.id);
+  const perm = checkPerm(user, 'org:manage_users', 'org', user.organizationId, { orgId: user.organizationId });
+  if (!perm.allowed) return deny(res, perm);
+
+  const parsed = z.object({ roleKey: z.string() }).safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'validation_error' });
+    return;
+  }
+  const target = memoryStore.users.find((u) => u.id === targetUserId);
+  if (!target) {
+    res.status(404).json({ error: 'user_not_found' });
+    return;
+  }
+  const prevRole = target.defaultRole;
+  target.defaultRole = parsed.data.roleKey;
+  target.isGuest = parsed.data.roleKey === 'guest';
+
+  // Keep org-level binding aligned cleanly
+  memoryStore.roleBindings = memoryStore.roleBindings.filter(
+    (rb) => !(rb.userId === targetUserId && rb.scopeType === 'org' && rb.scopeId === user.organizationId),
+  );
+  if (parsed.data.roleKey !== 'guest') {
+    memoryStore.roleBindings.push({
+      id: `rb-${crypto.randomUUID().slice(0, 6)}`,
+      organizationId: user.organizationId,
+      userId: targetUserId,
+      roleKey: parsed.data.roleKey,
+      scopeType: 'org',
+      scopeId: user.organizationId,
+      grantedBy: user.id,
+      createdAt: new Date().toISOString(),
+    });
+  }
+  memoryStore.appendAudit(
+    user.id,
+    user.defaultRole,
+    'user.role.updated',
+    'org',
+    user.organizationId,
+    `Changed role for ${target.email}: '${prevRole}' -> '${parsed.data.roleKey}'.`,
+  );
+  eventBus.publish(user.organizationId, 'rbac.changed', 'user', targetUserId, { user: target });
+  res.json(target);
+});
+
+// Delete User (protects super admin)
+apiRouter.delete('/rbac/users/:id', (req: AuthenticatedRequest, res) => {
+  const user = req.auth!.user;
+  const targetUserId = String(req.params.id);
+  const perm = checkPerm(user, 'org:manage_users', 'org', user.organizationId, { orgId: user.organizationId });
+  if (!perm.allowed) return deny(res, perm);
+  const idx = memoryStore.users.findIndex((u) => u.id === targetUserId);
+  if (idx === -1) {
+    res.status(404).json({ error: 'user_not_found' });
+    return;
+  }
+  const target = memoryStore.users[idx];
+  if (target.email.toLowerCase() === 'shubhampardhi24@gmail.com') {
+    res.status(400).json({ error: 'cannot_delete_super_admin', message: 'Super Admin cannot be deleted.' });
+    return;
+  }
+  memoryStore.users.splice(idx, 1);
+  memoryStore.roleBindings = memoryStore.roleBindings.filter((rb) => rb.userId !== targetUserId);
+  memoryStore.resources = memoryStore.resources.filter((r) => r.userId !== targetUserId);
+  memoryStore.appendAudit(user.id, user.defaultRole, 'user.deleted', 'org', user.organizationId, `Removed user ${target.email}.`);
+  res.json({ deleted: true, id: targetUserId });
 });
 
 apiRouter.post('/rbac/guest-shares', (req: AuthenticatedRequest, res) => {

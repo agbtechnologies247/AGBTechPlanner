@@ -1,13 +1,20 @@
 'use client';
 
-import React from 'react';
-import { Lock, Users } from 'lucide-react';
+import React, { useState } from 'react';
+import { Lock, Plus, Trash2, Users, X } from 'lucide-react';
 import { usePlanner } from '@/lib/store';
 
 export function ResourcesView() {
-  const { state, can, updateResource } = usePlanner();
+  const { state, can, updateResource, addResource, deleteResource } = usePlanner();
   const canRead = can('resource:read', { orgId: state.organization.id }).allowed;
   const canEdit = can('resource:edit', { orgId: state.organization.id }).allowed;
+
+  const [showAdd, setShowAdd] = useState(false);
+  const missingUsers = state.users.filter((u) => !u.isGuest && !state.resources.some((r) => r.userId === u.id));
+  const [newUserId, setNewUserId] = useState('');
+  const [newCap, setNewCap] = useState('40');
+  const [newAlloc, setNewAlloc] = useState('0');
+  const [newSkills, setNewSkills] = useState('Delivery');
 
   if (!canRead) {
     return (
@@ -31,6 +38,17 @@ export function ResourcesView() {
               : 'Read-only capacity overview. Switch to Resource Manager or Org Admin to edit allocations.'}
           </p>
         </div>
+        {canEdit && missingUsers.length > 0 && (
+          <button
+            onClick={() => {
+              setNewUserId(missingUsers[0].id);
+              setShowAdd(true);
+            }}
+            className="px-3 py-1.5 text-xs font-medium rounded-md bg-indigo-600 text-white hover:bg-indigo-700 flex items-center gap-1"
+          >
+            <Plus className="w-3.5 h-3.5" /> Add Resource
+          </button>
+        )}
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
@@ -51,17 +69,32 @@ export function ResourcesView() {
                     <div className="text-[11px] text-[var(--text-muted)]">{user.department}</div>
                   </div>
                 </div>
-                <span
-                  className={`text-[10px] font-medium px-2 py-0.5 rounded-full capitalize ${
-                    res.availabilityStatus === 'overallocated'
-                      ? 'bg-rose-500/10 text-rose-600 dark:text-rose-400'
-                      : res.availabilityStatus === 'near_capacity'
-                        ? 'bg-amber-500/10 text-amber-600 dark:text-amber-400'
-                        : 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
-                  }`}
-                >
-                  {res.availabilityStatus.replace('_', ' ')}
-                </span>
+                <div className="flex items-center gap-1.5">
+                  <span
+                    className={`text-[10px] font-medium px-2 py-0.5 rounded-full capitalize ${
+                      res.availabilityStatus === 'overallocated'
+                        ? 'bg-rose-500/10 text-rose-600 dark:text-rose-400'
+                        : res.availabilityStatus === 'near_capacity'
+                          ? 'bg-amber-500/10 text-amber-600 dark:text-amber-400'
+                          : 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
+                    }`}
+                  >
+                    {res.availabilityStatus.replace('_', ' ')}
+                  </span>
+                  {canEdit && (
+                    <button
+                      onClick={() => {
+                        if (window.confirm(`Remove resource capacity profile for ${user.fullName}?`)) {
+                          deleteResource(res.userId);
+                        }
+                      }}
+                      title="Delete resource profile"
+                      className="p-1 rounded hover:bg-rose-500/10 text-[var(--text-muted)] hover:text-rose-500"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
               </div>
 
               <div>
@@ -115,6 +148,51 @@ export function ResourcesView() {
           );
         })}
       </div>
+
+      {showAdd && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4" onClick={() => setShowAdd(false)}>
+          <form
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!newUserId) return;
+              const ok = addResource(
+                newUserId,
+                Number(newCap) || 40,
+                Number(newAlloc) || 0,
+                newSkills.split(',').map((s) => s.trim()).filter(Boolean),
+              );
+              if (ok) setShowAdd(false);
+            }}
+            className="w-full max-w-md rounded-xl border border-[var(--border)] bg-[var(--surface)] shadow-2xl overflow-hidden text-xs"
+          >
+            <div className="flex items-center justify-between px-4 py-3 border-b border-[var(--border)]">
+              <h3 className="text-sm font-semibold">Add Resource Capacity Profile</h3>
+              <button type="button" onClick={() => setShowAdd(false)}><X className="w-4 h-4" /></button>
+            </div>
+            <div className="p-4 space-y-3">
+              <select value={newUserId} onChange={(e) => setNewUserId(e.target.value)} className="w-full px-2.5 py-1.5 rounded border border-[var(--border)] bg-[var(--bg)]">
+                {missingUsers.map((u) => <option key={u.id} value={u.id}>{u.fullName} ({u.email})</option>)}
+              </select>
+              <div className="grid grid-cols-2 gap-2">
+                <label className="block">
+                  <span className="text-[10px] text-[var(--text-muted)]">Weekly Capacity (h)</span>
+                  <input type="number" min={1} max={80} value={newCap} onChange={(e) => setNewCap(e.target.value)} className="mt-0.5 w-full px-2 py-1.5 rounded border border-[var(--border)] bg-[var(--bg)]" />
+                </label>
+                <label className="block">
+                  <span className="text-[10px] text-[var(--text-muted)]">Allocated (h)</span>
+                  <input type="number" min={0} max={80} value={newAlloc} onChange={(e) => setNewAlloc(e.target.value)} className="mt-0.5 w-full px-2 py-1.5 rounded border border-[var(--border)] bg-[var(--bg)]" />
+                </label>
+              </div>
+              <input value={newSkills} onChange={(e) => setNewSkills(e.target.value)} placeholder="Skills (comma separated)" className="w-full px-2.5 py-1.5 rounded border border-[var(--border)] bg-[var(--bg)]" />
+            </div>
+            <div className="flex justify-end gap-2 px-4 py-3 border-t border-[var(--border)]">
+              <button type="button" onClick={() => setShowAdd(false)} className="px-3 py-1.5 rounded border border-[var(--border)]">Cancel</button>
+              <button type="submit" className="px-3 py-1.5 rounded bg-indigo-600 text-white font-medium">Add Resource</button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 }

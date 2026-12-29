@@ -23,8 +23,9 @@ export const INITIAL_STATE: PlannerState = {
     ssoEnforced: true,
     planTier: 'enterprise',
   },
-  currentUserId: 'user-ananya',
+  currentUserId: 'user-shubham',
   users: [
+    { id: 'user-shubham', organizationId: ORG_ID, email: 'shubhampardhi24@gmail.com', fullName: 'Shubham Pardhi', initials: 'SP', title: 'Super Admin · Org Admin', department: 'Executive', isGuest: false, defaultRole: 'org_admin', avatarColor: 'bg-indigo-700' },
     { id: 'user-ananya', organizationId: ORG_ID, email: 'ananya.sharma@agbtech.in', fullName: 'Ananya Sharma', initials: 'AS', title: 'VP Engineering · Org Admin', department: 'Executive', isGuest: false, defaultRole: 'org_admin', avatarColor: 'bg-indigo-600' },
     { id: 'user-rohan', organizationId: ORG_ID, email: 'rohan.deshmukh@agbtech.in', fullName: 'Rohan Deshmukh', initials: 'RD', title: 'Portfolio Director', department: 'PMO', isGuest: false, defaultRole: 'portfolio_manager', avatarColor: 'bg-violet-600' },
     { id: 'user-priya', organizationId: ORG_ID, email: 'priya.nair@agbtech.in', fullName: 'Priya Nair', initials: 'PN', title: 'Lead Project Manager', department: 'Delivery', isGuest: false, defaultRole: 'project_manager', avatarColor: 'bg-emerald-600' },
@@ -337,7 +338,9 @@ export const INITIAL_STATE: PlannerState = {
     { userId: 'user-neha', weeklyCapacityHours: 40, allocatedHours: 24, skills: ['Capacity Planning', 'Operations', 'Hiring'], availabilityStatus: 'available' },
   ],
   customRoles: [],
+  rolePermissionOverrides: {},
   roleBindings: [
+    { id: 'rb-super', userId: 'user-shubham', roleKey: 'org_admin', scopeType: 'org', scopeId: ORG_ID, grantedBy: 'system', createdAt: '2026-09-01T00:00:00Z' },
     { id: 'rb-1', userId: 'user-ananya', roleKey: 'org_admin', scopeType: 'org', scopeId: ORG_ID, grantedBy: 'system', createdAt: '2026-09-01T00:00:00Z' },
     { id: 'rb-2', userId: 'user-rohan', roleKey: 'portfolio_manager', scopeType: 'portfolio', scopeId: 'pf-core', grantedBy: 'user-ananya', createdAt: '2026-09-10T00:00:00Z' },
     { id: 'rb-3', userId: 'user-priya', roleKey: 'project_manager', scopeType: 'project', scopeId: 'proj-upi', grantedBy: 'user-rohan', createdAt: '2026-10-15T00:00:00Z' },

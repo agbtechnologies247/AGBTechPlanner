@@ -66,7 +66,7 @@ test('Google account linking maps existing verified email by google_sub & provis
   assert.equal(repeat.outcome, 'signed_in');
   assert.equal(repeat.user.id, 'user-priya');
 
-  // New verified user gets provisioned cleanly
+  // New verified non-admin user MUST default to least-privilege 'guest'
   const created = resolveOrProvisionGoogleUser({
     sub: 'google-sub-brand-new-999',
     email: 'new.founder@startup.in',
@@ -74,7 +74,19 @@ test('Google account linking maps existing verified email by google_sub & provis
     name: 'Arjun Verma',
   });
   assert.equal(created.outcome, 'created_new');
+  assert.equal(created.user.defaultRole, 'guest');
+  assert.equal(created.user.isGuest, true);
   assert.equal(memoryStore.users.some((u) => u.googleSub === 'google-sub-brand-new-999'), true);
+
+  // Super Admin (shubhampardhi24@gmail.com) ALWAYS receives full org_admin access
+  const superAdmin = resolveOrProvisionGoogleUser({
+    sub: 'google-sub-shubham-super',
+    email: 'shubhampardhi24@gmail.com',
+    email_verified: true,
+    name: 'Shubham Pardhi',
+  });
+  assert.equal(superAdmin.user.defaultRole, 'org_admin');
+  assert.equal(superAdmin.user.isGuest, false);
 });
 
 test('Sessions store only SHA-256 hash and support single + logout-all revocation', () => {
