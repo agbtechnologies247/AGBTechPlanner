@@ -1,0 +1,497 @@
+import crypto from 'node:crypto';
+import { Router, type Response } from 'express';
+import { z } from 'zod';
+import { eventBus } from '../events/eventBus.js';
+import { compareRanks, initialRank, rankBetween } from '../lexorank.js';
+import { requireAuth, type AuthenticatedRequest } from '../middleware/auth.js';
+import { idempotencyGuard } from '../middleware/idempotency.js';
+import { ALL_ACTIONS, ROLE_POLICY_JSON_SCHEMA, SYSTEM_ROLES } from '../rbac/permissions.js';
+import { evaluatePermission, type ScopeChain } from '../rbac/policyEngine.js';
+import { memoryStore } from '../store/memoryStore.js';
+import type { Action, ScopeType, User } from '../types.js';
+
+export const apiRouter = Router();
+
+// Public health check for CI/CD & Docker
+apiRouter.get('/health', (_req, res) => {
+  res.json({
+    status: 'ok',
+    service: 'agbtech-planner-api',
+    sseClients: eventBus.getActiveClientCount(),
+    outboxCount: eventBus.outbox.length,
+    timestamp: new Date().toISOString(),
+  });
+});
+
+// Public RBAC Policy JSON Schema
+apiRouter.get('/rbac/schema', (_req, res) => {
+  res.json(ROLE_POLICY_JSON_SCHEMA);
+});
+
+// Everything below requires auth + idempotency support
+apiRouter.use(requireAuth);
+apiRouter.use(idempotencyGuard);
+
+function checkPerm(
+  user: User,
+  action: Action,
+  targetScope: ScopeType,
+  targetId: string,
+  scopeChain: ScopeChain,
+  extra?: { resourceAuthorId?: string | null; resourceAssigneeId?: string | null },
+) {
+  return evaluatePermission({
+    userId: user.id,
+    isGuest: user.isGuest,
+    action,
+    targetScope,
+    targetId,
+    scopeChain,
+    roleBindings: memoryStore.roleBindings,
+    policyOverrides: memoryStore.policyOverrides,
+    guestShares: memoryStore.guestShares,
+    customRoles: memoryStore.customRoles,
+    resourceAuthorId: extra?.resourceAuthorId,
+    resourceAssigneeId: extra?.resourceAssigneeId,
+  });
+}
+
+function deny(res: Response, decision: { reason: string; matchedRule: string }) {
+  res.status(403).json({
+    error: 'forbidden',
+    reason: decision.reason,
+    rule: decision.matchedRule,
+  });
+}
+
+// ----------------------------------------------------------------------------
+// REAL-TIME SSE STREAM
+// ----------------------------------------------------------------------------
+apiRouter.get('/events/stream', (req: AuthenticatedRequest, res) => {
+  const user = req.auth!.user;
+  res.setHeader('Content-Type', 'text/event-stream');
+  res.setHeader('Cache-Control', 'no-cache');
+  res.setHeader('Connection', 'keep-alive');
+  res.flushHeaders?.();
+
+  const clientId = crypto.randomUUID();
+  eventBus.registerClient(clientId, user.organizationId, user.id, res);
+
+  const heartbeat = setInterval(() => {
+    try {
+      res.write(`: heartbeat ${Date.now()}\n\n`);
+    } catch {
+      clearInterval(heartbeat);
+    }
+  }, 25_000);
+
+  req.on('close', () => {
+    clearInterval(heartbeat);
+    eventBus.unregisterClient(clientId);
+  });
+});
+
+// ----------------------------------------------------------------------------
+// BOOTSTRAP SNAPSHOT (Strictly RBAC-filtered by nested scope)
+// ----------------------------------------------------------------------------
+apiRouter.get('/workspace', (req: AuthenticatedRequest, res) => {
+  const user = req.auth!.user;
+  const orgId = user.organizationId;
+
+  const canReadDirectory = checkPerm(user, 'org:read_directory', 'org', orgId, { orgId }).allowed;
+  const canReadAudit = checkPerm(user, 'audit:read', 'org', orgId, { orgId }).allowed;
+  const canReadResources = checkPerm(user, 'resource:read', 'org', orgId, { orgId }).allowed;
+
+  const visibleProjects = memoryStore.projects.filter((p) => {
+    const chain = { orgId, portfolioId: p.portfolioId, projectId: p.id };
+    return checkPerm(user, 'project:read', 'project', p.id, chain).allowed;
+  });
+  const visibleProjectIds = new Set(visibleProjects.map((p) => p.id));
+
+  const visiblePortfolios = memoryStore.portfolios.filter((pf) => {
+    const direct = checkPerm(user, 'portfolio:read', 'portfolio', pf.id, { orgId, portfolioId: pf.id }).allowed;
+    return direct || visibleProjects.some((p) => p.portfolioId === pf.id);
+  });
+
+  const visibleBoards = memoryStore.boards.filter(
+    (b) => b.projectId && visibleProjectIds.has(b.projectId),
+  );
+
+  const visibleTasks = memoryStore.tasks
+    .filter((t) => {
+      if (user.isGuest) {
+        return checkPerm(user, 'task:read', 'task', t.id, memoryStore.getScopeChainForTask(t.id)).allowed;
+      }
+      return visibleProjectIds.has(t.projectId);
+    })
+    .sort((a, b) => compareRanks(a.positionRank, b.positionRank));
+
+  const visibleRisks = memoryStore.risks.filter((r) => visibleProjectIds.has(r.projectId));
+
+  res.json({
+    organization: memoryStore.organization,
+    currentUser: user,
+    // Guests NEVER receive the full org directory
+    users: canReadDirectory ? memoryStore.users : [user],
+    portfolios: visiblePortfolios,
+    projects: visibleProjects,
+    milestones: memoryStore.milestones.filter((m) => visibleProjectIds.has(m.projectId)),
+    boards: visibleBoards,
+    tasks: visibleTasks,
+    risks: visibleRisks,
+    resources: canReadResources ? memoryStore.resources : [],
+    roles: memoryStore.getAllRoles(),
+    roleBindings: memoryStore.roleBindings,
+    policyOverrides: memoryStore.policyOverrides,
+    guestShares: user.isGuest ? memoryStore.guestShares.filter((g) => g.guestUserId === user.id) : memoryStore.guestShares,
+    auditLogs: canReadAudit ? memoryStore.auditLogs : [],
+    subscription: memoryStore.subscription,
+    webhooks: memoryStore.webhooks,
+    actions: ALL_ACTIONS,
+    outboxEvents: eventBus.outbox.slice(0, 50),
+  });
+});
+
+// ----------------------------------------------------------------------------
+// PROJECTS CRUD + COMMITMENT GATE APPROVAL (SoD Enforced)
+// ----------------------------------------------------------------------------
+const createProjectSchema = z.object({
+  portfolioId: z.string(),
+  code: z.string().min(2).max(8),
+  name: z.string().min(2).max(120),
+  description: z.string().default(''),
+  ownerId: z.string(),
+  priority: z.enum(['critical', 'high', 'medium', 'low']).default('medium'),
+  startDate: z.string(),
+  targetDate: z.string(),
+  budgetInr: z.number().nonnegative(),
+  tags: z.array(z.string()).default([]),
+});
+
+apiRouter.post('/projects', (req: AuthenticatedRequest, res) => {
+  const user = req.auth!.user;
+  const parsed = createProjectSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'validation_error', details: parsed.error.flatten() });
+    return;
+  }
+
+  const data = parsed.data;
+  const decision = checkPerm(user, 'portfolio:create_project', 'portfolio', data.portfolioId, {
+    orgId: user.organizationId,
+    portfolioId: data.portfolioId,
+  });
+  if (!decision.allowed) return deny(res, decision);
+
+  const projectId = `proj-${crypto.randomUUID().slice(0, 6)}`;
+  const boardId = `board-${projectId}`;
+  const project = {
+    id: projectId,
+    organizationId: user.organizationId,
+    portfolioId: data.portfolioId,
+    code: data.code.toUpperCase(),
+    name: data.name,
+    description: data.description,
+    ownerId: data.ownerId,
+    status: 'on_track' as const,
+    health: 'green' as const,
+    priority: data.priority,
+    portfolioStage: 'intake' as const,
+    portfolioRank: initialRank(memoryStore.projects.length),
+    startDate: data.startDate,
+    targetDate: data.targetDate,
+    budgetInr: data.budgetInr,
+    actualSpendInr: 0,
+    tags: data.tags,
+    isArchived: false,
+    createdBy: user.id,
+    gateApprovedBy: null,
+    gateApprovedAt: null,
+    version: 1,
+  };
+  memoryStore.projects.push(project);
+
+  // Auto-create project Kanban board
+  memoryStore.boards.push({
+    id: boardId,
+    organizationId: user.organizationId,
+    portfolioId: data.portfolioId,
+    projectId,
+    tier: 'project',
+    name: `${data.name} Board`,
+    columns: [
+      { id: `${boardId}-backlog`, boardId, key: 'backlog', name: 'Backlog', position: 0, wipLimit: null, isReviewGate: false, isDoneColumn: false, policyNote: 'Intake items.', color: 'slate' },
+      { id: `${boardId}-todo`, boardId, key: 'todo', name: 'To Do', position: 1, wipLimit: 8, isReviewGate: false, isDoneColumn: false, policyNote: 'Ready for pull.', color: 'sky' },
+      { id: `${boardId}-in_progress`, boardId, key: 'in_progress', name: 'In Progress', position: 2, wipLimit: 4, isReviewGate: false, isDoneColumn: false, policyNote: 'Active work.', color: 'indigo' },
+      { id: `${boardId}-in_review`, boardId, key: 'in_review', name: 'In Review', position: 3, wipLimit: 3, isReviewGate: true, isDoneColumn: false, policyNote: 'SoD review required.', color: 'amber' },
+      { id: `${boardId}-blocked`, boardId, key: 'blocked', name: 'Blocked', position: 4, wipLimit: 2, isReviewGate: false, isDoneColumn: false, policyNote: 'Escalation required.', color: 'rose' },
+      { id: `${boardId}-done`, boardId, key: 'done', name: 'Done', position: 5, wipLimit: null, isReviewGate: false, isDoneColumn: true, policyNote: 'Completed.', color: 'emerald' },
+    ],
+  });
+
+  memoryStore.appendAudit(user.id, user.defaultRole, 'project.created', 'project', projectId, `Created project ${project.code} — ${project.name}`);
+  eventBus.publish(user.organizationId, 'project.created', 'project', projectId, { project });
+  res.status(201).json(project);
+});
+
+apiRouter.post('/projects/:id/approve-gate', (req: AuthenticatedRequest, res) => {
+  const user = req.auth!.user;
+  const projectId = String(req.params.id);
+  const project = memoryStore.projects.find((p) => p.id === projectId);
+  if (!project) {
+    res.status(404).json({ error: 'not_found' });
+    return;
+  }
+
+  const decision = checkPerm(
+    user,
+    'portfolio:approve_gate',
+    'portfolio',
+    project.portfolioId,
+    { orgId: user.organizationId, portfolioId: project.portfolioId, projectId },
+    { resourceAuthorId: project.createdBy, resourceAssigneeId: project.ownerId },
+  );
+  if (!decision.allowed) return deny(res, decision);
+
+  project.portfolioStage = 'active_delivery';
+  project.gateApprovedBy = user.id;
+  project.gateApprovedAt = new Date().toISOString();
+  project.version++;
+
+  memoryStore.appendAudit(
+    user.id,
+    user.defaultRole,
+    'project.gate_approved',
+    'project',
+    project.id,
+    `Approved commitment gate for ${project.code} (${project.name}).`,
+  );
+  eventBus.publish(user.organizationId, 'project.gate_approved', 'project', project.id, { project });
+  res.json(project);
+});
+
+// ----------------------------------------------------------------------------
+// TASKS + LEXORANK DRAG-AND-DROP MOVE + REVIEW APPROVAL
+// ----------------------------------------------------------------------------
+apiRouter.get('/tasks', (req: AuthenticatedRequest, res) => {
+  const user = req.auth!.user;
+  const limit = Math.min(Number(req.query.limit ?? 50), 100);
+  const cursor = typeof req.query.cursor === 'string' ? req.query.cursor : undefined;
+  const projectId = typeof req.query.projectId === 'string' ? req.query.projectId : undefined;
+
+  let items = memoryStore.tasks.filter((t) => {
+    if (projectId && t.projectId !== projectId) return false;
+    return checkPerm(user, 'task:read', 'task', t.id, memoryStore.getScopeChainForTask(t.id)).allowed;
+  });
+
+  items = items.sort((a, b) => compareRanks(a.positionRank, b.positionRank));
+
+  let startIdx = 0;
+  if (cursor) {
+    const idx = items.findIndex((i) => i.id === cursor);
+    if (idx >= 0) startIdx = idx + 1;
+  }
+
+  const page = items.slice(startIdx, startIdx + limit);
+  const nextCursor = startIdx + limit < items.length ? page[page.length - 1]?.id ?? null : null;
+
+  res.json({ data: page, nextCursor, total: items.length });
+});
+
+const moveTaskSchema = z.object({
+  targetColumnId: z.string(),
+  prevRank: z.string().nullable().optional(),
+  nextRank: z.string().nullable().optional(),
+  expectedVersion: z.number().int().optional(),
+});
+
+apiRouter.post('/tasks/:id/move', (req: AuthenticatedRequest, res) => {
+  const user = req.auth!.user;
+  const taskId = String(req.params.id);
+  const task = memoryStore.tasks.find((t) => t.id === taskId);
+  if (!task) {
+    res.status(404).json({ error: 'not_found' });
+    return;
+  }
+
+  const parsed = moveTaskSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'validation_error', details: parsed.error.flatten() });
+    return;
+  }
+
+  const decision = checkPerm(user, 'task:move', 'task', task.id, memoryStore.getScopeChainForTask(task.id));
+  if (!decision.allowed) return deny(res, decision);
+
+  // Optimistic concurrency conflict check for concurrent drag-and-drop
+  if (parsed.data.expectedVersion !== undefined && parsed.data.expectedVersion !== task.version) {
+    res.status(409).json({
+      error: 'version_conflict',
+      message: 'This card was updated by another teammate. Refreshed state attached.',
+      currentTask: task,
+    });
+    return;
+  }
+
+  const board = memoryStore.boards.find((b) => b.id === task.boardId);
+  const targetCol = board?.columns.find((c) => c.id === parsed.data.targetColumnId);
+  if (!board || !targetCol) {
+    res.status(400).json({ error: 'invalid_column' });
+    return;
+  }
+
+  const beforeColId = task.columnId;
+  task.columnId = targetCol.id;
+  task.positionRank = rankBetween(parsed.data.prevRank, parsed.data.nextRank);
+  task.updatedAt = new Date().toISOString();
+  task.version++;
+  if (targetCol.isReviewGate) task.reviewStatus = 'pending';
+
+  // Check WIP limit and emit domain event if exceeded
+  const colCount = memoryStore.tasks.filter((t) => t.columnId === targetCol.id).length;
+  const wipExceeded = targetCol.wipLimit !== null && colCount > targetCol.wipLimit;
+
+  eventBus.publish(user.organizationId, 'card.moved', 'task', task.id, {
+    taskId: task.id,
+    taskKey: task.taskKey,
+    fromColumnId: beforeColId,
+    toColumnId: targetCol.id,
+    positionRank: task.positionRank,
+    version: task.version,
+  });
+
+  if (wipExceeded) {
+    eventBus.publish(user.organizationId, 'wip.exceeded', 'board_column', targetCol.id, {
+      boardId: board.id,
+      columnName: targetCol.name,
+      currentCount: colCount,
+      wipLimit: targetCol.wipLimit,
+    });
+  }
+
+  res.json({ task, wipExceeded, columnCount: colCount });
+});
+
+apiRouter.post('/tasks/:id/review', (req: AuthenticatedRequest, res) => {
+  const user = req.auth!.user;
+  const taskId = String(req.params.id);
+  const task = memoryStore.tasks.find((t) => t.id === taskId);
+  if (!task) {
+    res.status(404).json({ error: 'not_found' });
+    return;
+  }
+
+  const schema = z.object({
+    decision: z.enum(['approve', 'reject']),
+    note: z.string().default(''),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'validation_error' });
+    return;
+  }
+
+  const perm = checkPerm(
+    user,
+    'task:approve_review',
+    'task',
+    task.id,
+    memoryStore.getScopeChainForTask(task.id),
+    { resourceAuthorId: task.reporterId, resourceAssigneeId: task.assigneeId },
+  );
+  if (!perm.allowed) return deny(res, perm);
+
+  task.reviewStatus = parsed.data.decision === 'approve' ? 'approved' : 'rejected';
+  task.reviewedBy = user.id;
+  task.reviewedAt = new Date().toISOString();
+  task.version++;
+  task.comments.push({
+    id: `c-${crypto.randomUUID().slice(0, 6)}`,
+    authorId: user.id,
+    body: parsed.data.note || (parsed.data.decision === 'approve' ? 'Approved in review.' : 'Rejected — changes requested.'),
+    kind: parsed.data.decision === 'approve' ? 'approval' : 'rejection',
+    createdAt: new Date().toISOString(),
+  });
+
+  memoryStore.appendAudit(
+    user.id,
+    user.defaultRole,
+    `task.review.${parsed.data.decision}d`,
+    'task',
+    task.id,
+    `${parsed.data.decision === 'approve' ? 'Approved' : 'Rejected'} ${task.taskKey}.`,
+  );
+  eventBus.publish(user.organizationId, 'task.reviewed', 'task', task.id, { taskId: task.id, decision: parsed.data.decision });
+  res.json(task);
+});
+
+apiRouter.delete('/tasks/:id', (req: AuthenticatedRequest, res) => {
+  const user = req.auth!.user;
+  const taskId = String(req.params.id);
+  const idx = memoryStore.tasks.findIndex((t) => t.id === taskId);
+  if (idx === -1) {
+    res.status(404).json({ error: 'not_found' });
+    return;
+  }
+  const task = memoryStore.tasks[idx];
+  const perm = checkPerm(user, 'task:delete', 'task', task.id, memoryStore.getScopeChainForTask(task.id));
+  if (!perm.allowed) return deny(res, perm);
+
+  memoryStore.tasks.splice(idx, 1);
+  memoryStore.appendAudit(user.id, user.defaultRole, 'task.deleted', 'task', task.id, `Deleted task ${task.taskKey}: ${task.title}`);
+  res.json({ deleted: true, id: task.id });
+});
+
+// ----------------------------------------------------------------------------
+// RBAC ADMIN: Roles, Explicit Deny Overrides, Guest Shares, Immutable Audit
+// ----------------------------------------------------------------------------
+apiRouter.get('/audit-logs', (req: AuthenticatedRequest, res) => {
+  const user = req.auth!.user;
+  const perm = checkPerm(user, 'audit:read', 'org', user.organizationId, { orgId: user.organizationId });
+  if (!perm.allowed) return deny(res, perm);
+  res.json({ data: memoryStore.auditLogs });
+});
+
+apiRouter.get('/rbac/matrix', (_req, res) => {
+  res.json({
+    actions: ALL_ACTIONS,
+    roles: [...SYSTEM_ROLES, ...memoryStore.customRoles],
+  });
+});
+
+apiRouter.post('/rbac/guest-shares', (req: AuthenticatedRequest, res) => {
+  const user = req.auth!.user;
+  const schema = z.object({
+    guestUserId: z.string(),
+    scopeType: z.enum(['project', 'task']),
+    scopeId: z.string(),
+    canComment: z.boolean().default(true),
+    canEdit: z.boolean().default(false),
+    expiresAt: z.string().nullable().default(null),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'validation_error', details: parsed.error.flatten() });
+    return;
+  }
+
+  const chain =
+    parsed.data.scopeType === 'project'
+      ? memoryStore.getScopeChainForProject(parsed.data.scopeId)
+      : memoryStore.getScopeChainForTask(parsed.data.scopeId);
+
+  const perm = checkPerm(user, 'guest:share', parsed.data.scopeType, parsed.data.scopeId, chain);
+  if (!perm.allowed) return deny(res, perm);
+
+  const share = {
+    id: `gs-${crypto.randomUUID().slice(0, 6)}`,
+    organizationId: user.organizationId,
+    ...parsed.data,
+    sharedBy: user.id,
+    createdAt: new Date().toISOString(),
+  };
+  memoryStore.guestShares.push(share);
+  memoryStore.appendAudit(user.id, user.defaultRole, 'guest.share.created', parsed.data.scopeType, parsed.data.scopeId, `Shared ${parsed.data.scopeType} ${parsed.data.scopeId} with guest ${parsed.data.guestUserId}.`);
+  eventBus.publish(user.organizationId, 'rbac.changed', 'guest_share', share.id, { share });
+  res.status(201).json(share);
+});

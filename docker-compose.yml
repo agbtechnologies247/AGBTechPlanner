@@ -1,0 +1,51 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: agbtech-planner-pg
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: agbtech_planner
+      POSTGRES_USER: planner_app
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change_me_local_dev}
+    ports:
+      - "5432:5432"
+    volumes:
+      # In production on 147.79.67.234, bind mount to VeraCrypt volume: /mnt/secure-pgdata/pgdata
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U planner_app -d agbtech_planner"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  backend:
+    build:
+      context: ./backend
+    container_name: agbtech-planner-api
+    restart: unless-stopped
+    environment:
+      PORT: 4000
+      NODE_ENV: production
+      DB_DRIVER: postgres
+      DATABASE_URL: postgresql://planner_app:${POSTGRES_PASSWORD:-change_me_local_dev}@postgres:5432/agbtech_planner
+      CORS_ORIGIN: http://localhost:3000
+    ports:
+      - "4000:4000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        NEXT_PUBLIC_API_URL: http://localhost:4000/api/v1
+    container_name: agbtech-planner-web
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    depends_on:
+      - backend
+
+volumes:
+  pgdata:

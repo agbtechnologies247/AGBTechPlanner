@@ -1,0 +1,123 @@
+import crypto from 'node:crypto';
+import type {
+  AuditLogEntry,
+  Board,
+  GuestShare,
+  Milestone,
+  Organization,
+  PolicyOverride,
+  Portfolio,
+  Project,
+  ResourceProfile,
+  RiskDecision,
+  RoleBinding,
+  RoleDefinition,
+  RoleKey,
+  ScopeType,
+  Subscription,
+  Task,
+  User,
+  WebhookConfig,
+} from '../types.js';
+import {
+  SEED_AUDIT_LOGS,
+  SEED_BOARDS,
+  SEED_GUEST_SHARES,
+  SEED_MILESTONES,
+  SEED_ORG,
+  SEED_POLICY_OVERRIDES,
+  SEED_PORTFOLIOS,
+  SEED_PROJECTS,
+  SEED_RESOURCES,
+  SEED_RISKS,
+  SEED_ROLE_BINDINGS,
+  SEED_SUBSCRIPTION,
+  SEED_TASKS,
+  SEED_USERS,
+  SEED_WEBHOOKS,
+} from './seedData.js';
+import { SYSTEM_ROLES } from '../rbac/permissions.js';
+
+function clone<T>(v: T): T {
+  return JSON.parse(JSON.stringify(v)) as T;
+}
+
+class MemoryStore {
+  public organization: Organization = clone(SEED_ORG);
+  public users: User[] = clone(SEED_USERS);
+  public portfolios: Portfolio[] = clone(SEED_PORTFOLIOS);
+  public projects: Project[] = clone(SEED_PROJECTS);
+  public milestones: Milestone[] = clone(SEED_MILESTONES);
+  public boards: Board[] = clone(SEED_BOARDS);
+  public tasks: Task[] = clone(SEED_TASKS);
+  public customRoles: RoleDefinition[] = [];
+  public roleBindings: RoleBinding[] = clone(SEED_ROLE_BINDINGS);
+  public policyOverrides: PolicyOverride[] = clone(SEED_POLICY_OVERRIDES);
+  public guestShares: GuestShare[] = clone(SEED_GUEST_SHARES);
+  public risks: RiskDecision[] = clone(SEED_RISKS);
+  public resources: ResourceProfile[] = clone(SEED_RESOURCES);
+  public subscription: Subscription = clone(SEED_SUBSCRIPTION);
+  public webhooks: WebhookConfig[] = clone(SEED_WEBHOOKS);
+  public auditLogs: AuditLogEntry[] = clone(SEED_AUDIT_LOGS);
+
+  getAllRoles(): RoleDefinition[] {
+    return [...SYSTEM_ROLES, ...this.customRoles];
+  }
+
+  getScopeChainForProject(projectId: string) {
+    const project = this.projects.find((p) => p.id === projectId);
+    return {
+      orgId: project?.organizationId ?? this.organization.id,
+      portfolioId: project?.portfolioId,
+      projectId,
+    };
+  }
+
+  getScopeChainForTask(taskId: string) {
+    const task = this.tasks.find((t) => t.id === taskId);
+    const project = task ? this.projects.find((p) => p.id === task.projectId) : undefined;
+    return {
+      orgId: task?.organizationId ?? this.organization.id,
+      portfolioId: project?.portfolioId,
+      projectId: task?.projectId,
+      boardId: task?.boardId,
+      taskId,
+    };
+  }
+
+  appendAudit(
+    actorId: string,
+    actorRole: RoleKey,
+    action: string,
+    scopeType: ScopeType | 'system',
+    scopeId: string,
+    summary: string,
+    beforeState?: Record<string, unknown> | null,
+    afterState?: Record<string, unknown> | null,
+  ): AuditLogEntry {
+    const prevHash = this.auditLogs[0]?.entryHash ?? 'GENESIS';
+    const createdAt = new Date().toISOString();
+    const payload = `${prevHash}|${actorId}|${action}|${scopeType}|${scopeId}|${summary}|${createdAt}`;
+    const entryHash = crypto.createHash('sha256').update(payload).digest('hex').slice(0, 36);
+
+    const entry: AuditLogEntry = {
+      id: `aud-${crypto.randomUUID().slice(0, 8)}`,
+      organizationId: this.organization.id,
+      actorId,
+      actorRole,
+      action,
+      scopeType,
+      scopeId,
+      summary,
+      beforeState: beforeState ?? null,
+      afterState: afterState ?? null,
+      prevHash,
+      entryHash,
+      createdAt,
+    };
+    this.auditLogs.unshift(entry);
+    return entry;
+  }
+}
+
+export const memoryStore = new MemoryStore();

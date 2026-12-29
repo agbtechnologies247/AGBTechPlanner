@@ -1,0 +1,101 @@
+name: AGBTechPlanner CI/CD
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  BACKEND_DIR: backend
+  FRONTEND_DIR: frontend
+
+jobs:
+  backend-verify:
+    name: Backend Typecheck, Test & Build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ${{ env.BACKEND_DIR }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - run: npm ci || npm install
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+
+  frontend-verify:
+    name: Frontend Typecheck & Production Build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ${{ env.FRONTEND_DIR }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci || npm install
+      - run: npm run typecheck
+      - run: npm run build
+        env:
+          NEXT_PUBLIC_API_URL: ${{ vars.NEXT_PUBLIC_API_URL || 'https://planner.agbtechnologies.com/api/v1' }}
+          NEXT_PUBLIC_GOOGLE_CLIENT_ID: ${{ vars.NEXT_PUBLIC_GOOGLE_CLIENT_ID || '762952675319-ij3n545g5ql7779ggf85vkqvihd5jat6.apps.googleusercontent.com' }}
+
+  deploy-backend:
+    name: Deploy Full Stack to VPS (147.79.67.234)
+    needs: [backend-verify, frontend-verify]
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure SSH & Deploy
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }} # 147.79.67.234
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }} # root
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH || '/opt/agbtech-planner' }}
+        run: |
+          if [ -z "$DEPLOY_SSH_KEY" ] || [ -z "$DEPLOY_HOST" ]; then
+            echo "Skipping SSH deploy: set DEPLOY_HOST, DEPLOY_USER, DEPLOY_SSH_KEY in GitHub repo secrets."
+            exit 0
+          fi
+          mkdir -p ~/.ssh
+          echo "$DEPLOY_SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -H "$DEPLOY_HOST" >> ~/.ssh/known_hosts
+          ssh -i ~/.ssh/deploy_key "${DEPLOY_USER:-root}@${DEPLOY_HOST}" bash -s <<EOF
+            set -euo pipefail
+            # Ensure VeraCrypt encrypted PostgreSQL volume is mounted before migrations
+            if [ ! -d /mnt/secure-pgdata/pgdata ]; then
+              echo "ERROR: VeraCrypt volume /mnt/secure-pgdata is not mounted!" >&2
+              exit 1
+            fi
+            cd "${DEPLOY_PATH}"
+            git fetch origin main
+            git reset --hard origin/main
+            cd backend
+            npm ci --omit=dev
+            npm run build
+            npm run migrate
+            pm2 reload agbtech-planner-api || pm2 start dist/index.js --name agbtech-planner-api
+            cd ../frontend
+            npm ci
+            NEXT_PUBLIC_API_URL=https://planner.agbtechnologies.com/api/v1 \
+            NEXT_PUBLIC_GOOGLE_CLIENT_ID=762952675319-ij3n545g5ql7779ggf85vkqvihd5jat6.apps.googleusercontent.com \
+            npm run build
+            pm2 reload agbtech-planner-web || pm2 start npm --name agbtech-planner-web -- start -- -p 3020
+            sleep 3
+            curl -sf http://127.0.0.1:4020/api/v1/health
+            curl -sfI http://127.0.0.1:3020/login | head -n 1
+          EOF
