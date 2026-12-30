@@ -6,6 +6,7 @@ import { rateLimit } from './middleware/rateLimit.js';
 import { apiRouter } from './routes/api.js';
 import { authRouter } from './routes/auth.js';
 import { githubPublicWebhookRouter } from './routes/githubRoutes.js';
+import { slackPublicRouter } from './routes/slackRoutes.js';
 import { postgresPersistMiddleware } from './store/postgresPersistence.js';
 
 export function createApp() {
@@ -31,6 +32,7 @@ export function createApp() {
 
   app.use('/api/v1/auth', authRouter);
   app.use('/api/v1/integrations', githubPublicWebhookRouter);
+  app.use('/api/v1/integrations', slackPublicRouter);
   app.use('/api/v1', apiRouter);
 
   app.get('/', (_req, res) => {

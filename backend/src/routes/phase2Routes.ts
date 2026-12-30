@@ -7,6 +7,7 @@ import type { AuthenticatedRequest } from '../middleware/auth.js';
 import { ALL_ACTIONS } from '../rbac/permissions.js';
 import { evaluatePermission, type ScopeChain } from '../rbac/policyEngine.js';
 import { canViewExternalPrivacy } from '../integrations/access.js';
+import { isAllowedWebhookUrl } from '../integrations/ssrfGuard.js';
 import { memoryStore } from '../store/memoryStore.js';
 import { isOverdueInTimeZone } from '../time/dateUtils.js';
 import { isoDateSchema, optionalIsoDateSchema, validateTaskTransition } from '../workflow/taskWorkflow.js';
@@ -1026,6 +1027,13 @@ phase2Router.post('/webhooks', (req: AuthenticatedRequest, res) => {
     })
     .safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: 'validation_error' });
+
+  const urlCheck = isAllowedWebhookUrl(parsed.data.targetUrl, {
+    requireHttps: process.env.NODE_ENV === 'production',
+  });
+  if (!urlCheck.allowed) {
+    return res.status(400).json({ error: 'invalid_webhook_url', message: urlCheck.reason });
+  }
 
   const wh = { id: `wh-${crypto.randomUUID().slice(0, 6)}`, name: parsed.data.name, targetUrl: parsed.data.targetUrl, events: parsed.data.events, isActive: true, createdAt: new Date().toISOString() };
   memoryStore.webhooks.push(wh);

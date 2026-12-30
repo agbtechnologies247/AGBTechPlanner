@@ -39,8 +39,10 @@ const PERMISSION_MATRIX: MatrixRow[] = [
   { method: 'POST', route: '/api/v1/auth/logout', probePath: '/api/v1/auth/logout', unauthAllowed: true },
   { method: 'POST', route: '/api/v1/auth/logout-all', probePath: '/api/v1/auth/logout-all', unauthAllowed: false },
 
-  // Public signed webhook
+  // Public signed webhooks (GitHub & Slack)
   { method: 'POST', route: '/api/v1/integrations/github/webhook', probePath: '/api/v1/integrations/github/webhook', unauthAllowed: false },
+  { method: 'POST', route: '/api/v1/integrations/slack/commands', probePath: '/api/v1/integrations/slack/commands', unauthAllowed: false },
+  { method: 'POST', route: '/api/v1/integrations/slack/interactions', probePath: '/api/v1/integrations/slack/interactions', unauthAllowed: false },
 
   // Core API & RBAC
   { method: 'GET', route: '/api/v1/rbac/schema', probePath: '/api/v1/rbac/schema', unauthAllowed: false, guestDenied: 403, viewerDenied: 403, adminAllowed: 200 },
