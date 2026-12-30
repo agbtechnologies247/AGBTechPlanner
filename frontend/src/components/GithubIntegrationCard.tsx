@@ -204,7 +204,10 @@ export function GithubIntegrationCard() {
       return;
     }
     const s = res.data.stats;
-    notify(`Synced (${s.created} new, ${s.updated} updated, ${s.archived} archived, ${s.deleted} deleted).`, 'success');
+    notify(
+      `Synced (${s.created} new, ${s.updated} updated, ${s.unchanged ?? 0} unchanged, ${s.archived} archived, ${s.deleted} deleted).`,
+      'success',
+    );
     await loadIntegrations();
     await refreshFromBackend();
   };
