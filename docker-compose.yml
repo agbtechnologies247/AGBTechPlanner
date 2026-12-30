@@ -5,15 +5,17 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_DB: agbtech_planner
-      POSTGRES_USER: planner_app
+      POSTGRES_USER: planner_owner
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change_me_local_dev}
+      PLANNER_RUNTIME_PASSWORD: ${PLANNER_RUNTIME_PASSWORD:-change_me_runtime_dev}
     ports:
       - "5432:5432"
     volumes:
       # In production on 147.79.67.234, bind mount to VeraCrypt volume: /mnt/secure-pgdata/pgdata
       - pgdata:/var/lib/postgresql/data
+      - ./infra/postgres/init-runtime-role.sh:/docker-entrypoint-initdb.d/01-init-runtime-role.sh:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U planner_app -d agbtech_planner"]
+      test: ["CMD-SHELL", "pg_isready -U planner_owner -d agbtech_planner"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -27,7 +29,9 @@ services:
       PORT: 4000
       NODE_ENV: production
       DB_DRIVER: postgres
-      DATABASE_URL: postgresql://planner_app:${POSTGRES_PASSWORD:-change_me_local_dev}@postgres:5432/agbtech_planner
+      # Non-superuser runtime role (NOSUPERUSER NOBYPASSRLS) so PostgreSQL FORCE RLS is enforced.
+      # Run migrations separately using MIGRATION_DATABASE_URL with planner_owner.
+      DATABASE_URL: postgresql://planner_runtime:${PLANNER_RUNTIME_PASSWORD:-change_me_runtime_dev}@postgres:5432/agbtech_planner
       CORS_ORIGIN: http://localhost:3000
     ports:
       - "4000:4000"

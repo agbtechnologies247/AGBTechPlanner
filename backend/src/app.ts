@@ -41,5 +41,38 @@ export function createApp() {
     });
   });
 
+  // JSON 404 handler (never return Express default HTML error pages)
+  app.use((_req, res) => {
+    res.status(404).json({ error: 'not_found', message: 'Route not found.' });
+  });
+
+  // Global JSON error handler (handles malformed JSON, payload limits, and unexpected errors
+  // without leaking HTML error pages or stack traces to clients).
+  app.use((err: unknown, _req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (res.headersSent) {
+      next(err);
+      return;
+    }
+
+    const e = err as { type?: string; status?: number; statusCode?: number; body?: unknown; message?: string };
+    const status = e.status ?? e.statusCode;
+
+    if (e.type === 'entity.parse.failed' || (err instanceof SyntaxError && 'body' in e)) {
+      res.status(400).json({ error: 'invalid_json', message: 'Malformed JSON request body.' });
+      return;
+    }
+    if (e.type === 'entity.too.large' || status === 413) {
+      res.status(413).json({ error: 'payload_too_large', message: 'Request body exceeds maximum allowed size.' });
+      return;
+    }
+    if (typeof status === 'number' && status >= 400 && status < 500) {
+      res.status(status).json({ error: 'bad_request', message: 'Invalid request.' });
+      return;
+    }
+
+    console.error('[API error]', err);
+    res.status(500).json({ error: 'internal_error', message: 'An unexpected error occurred.' });
+  });
+
   return app;
 }

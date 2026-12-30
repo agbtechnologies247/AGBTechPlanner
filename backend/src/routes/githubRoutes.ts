@@ -6,6 +6,7 @@ import { decryptToken, encryptToken, verifyGithubWebhookSignature } from '../int
 import {
   applyGithubItemsIdempotently,
   fetchAllGithubProjectItems,
+  fetchGithubProjectItemByNodeId,
   fetchGithubProjects,
 } from '../integrations/githubProjects.js';
 import type { AuthenticatedRequest } from '../middleware/auth.js';
@@ -47,7 +48,7 @@ function deny(res: Response, decision: { reason: string; matchedRule: string }) 
  * Public endpoint for GitHub App organization webhooks (`projects_v2_item`, `issues`).
  * Verifies HMAC-SHA256 signature and ignores duplicate `X-GitHub-Delivery` IDs.
  */
-githubPublicWebhookRouter.post('/github/webhook', (req, res) => {
+githubPublicWebhookRouter.post('/github/webhook', async (req, res) => {
   const signature = req.header('x-hub-signature-256');
   const deliveryId = req.header('x-github-delivery') ?? '';
   const eventName = req.header('x-github-event') ?? '';
@@ -63,15 +64,10 @@ githubPublicWebhookRouter.post('/github/webhook', (req, res) => {
     res.status(200).json({ status: 'duplicate_ignored', deliveryId });
     return;
   }
-  if (deliveryId) {
-    memoryStore.webhookDeliveries.add(`github:${deliveryId}`);
-  }
 
   const payload = req.body as {
     action?: string;
     projects_v2_item?: { node_id?: string; project_node_id?: string; is_archived?: boolean };
-    issue?: { node_id?: string; title?: string; body?: string; html_url?: string };
-    repository?: { full_name?: string; private?: boolean };
   };
 
   // Match active integration for the project_node_id (if present)
@@ -82,31 +78,52 @@ githubPublicWebhookRouter.post('/github/webhook', (req, res) => {
     : undefined;
 
   if (integration && integration.targetProjectId && integration.targetBoardId && eventName === 'projects_v2_item' && payload.projects_v2_item?.node_id) {
+    const itemNodeId = payload.projects_v2_item.node_id;
     const isDeleted = payload.action === 'deleted';
-    const isArchived = Boolean(payload.action === 'archived' || payload.projects_v2_item.is_archived);
-    applyGithubItemsIdempotently({
-      integration,
-      targetProjectId: integration.targetProjectId,
-      targetBoardId: integration.targetBoardId,
-      actorUserId: integration.createdBy,
-      items: [
-        {
-          nodeId: payload.projects_v2_item.node_id,
-          contentType: 'issue',
-          title: payload.issue?.title ?? `GitHub Item ${payload.projects_v2_item.node_id.slice(-6)}`,
-          body: payload.issue?.body ?? '',
-          status: null,
-          assigneeLogins: [],
-          labels: [],
-          url: payload.issue?.html_url ?? null,
-          repoFullName: payload.repository?.full_name ?? null,
-          repoIsPrivate: Boolean(payload.repository?.private),
-          isArchived,
-          isDeleted,
-          updatedAt: new Date().toISOString(),
-        },
-      ],
-    });
+    const isArchivedAction = payload.action === 'archived';
+
+    if (isDeleted) {
+      applyGithubItemsIdempotently({
+        integration,
+        targetProjectId: integration.targetProjectId,
+        targetBoardId: integration.targetBoardId,
+        actorUserId: integration.createdBy,
+        items: [{ nodeId: itemNodeId, isDeleted: true }],
+      });
+    } else if (isArchivedAction) {
+      applyGithubItemsIdempotently({
+        integration,
+        targetProjectId: integration.targetProjectId,
+        targetBoardId: integration.targetBoardId,
+        actorUserId: integration.createdBy,
+        items: [{ nodeId: itemNodeId, isArchived: true }],
+      });
+    } else {
+      try {
+        const token = decryptToken(integration.tokenCiphertext);
+        const fetchedItem = await fetchGithubProjectItemByNodeId({ token, itemNodeId });
+        if (fetchedItem) {
+          if (payload.projects_v2_item.is_archived === true) {
+            fetchedItem.isArchived = true;
+          }
+          applyGithubItemsIdempotently({
+            integration,
+            targetProjectId: integration.targetProjectId,
+            targetBoardId: integration.targetBoardId,
+            actorUserId: integration.createdBy,
+            items: [fetchedItem],
+          });
+        }
+      } catch (err) {
+        integration.lastError = err instanceof Error ? err.message : 'Webhook item fetch failed';
+        res.status(502).json({ error: 'github_fetch_failed', message: 'Failed to fetch updated item from GitHub.' });
+        return;
+      }
+    }
+  }
+
+  if (deliveryId) {
+    memoryStore.webhookDeliveries.add(`github:${deliveryId}`);
   }
 
   res.status(200).json({ ok: true, event: eventName, deliveryId, action: payload.action ?? null });

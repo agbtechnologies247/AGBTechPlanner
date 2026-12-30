@@ -11,6 +11,7 @@ import { evaluatePermission, type ScopeChain } from '../rbac/policyEngine.js';
 import { memoryStore } from '../store/memoryStore.js';
 import type { Action, ScopeType, User } from '../types.js';
 import { canViewExternalPrivacy } from '../integrations/access.js';
+import { isoDateSchema, validateTaskTransition } from '../workflow/taskWorkflow.js';
 import { githubRouter } from './githubRoutes.js';
 import { phase2Router } from './phase2Routes.js';
 
@@ -207,8 +208,8 @@ const createProjectSchema = z.object({
   description: z.string().default(''),
   ownerId: z.string(),
   priority: z.enum(['critical', 'high', 'medium', 'low']).default('medium'),
-  startDate: z.string(),
-  targetDate: z.string(),
+  startDate: isoDateSchema,
+  targetDate: isoDateSchema,
   budgetInr: z.number().nonnegative(),
   tags: z.array(z.string()).default([]),
 });
@@ -228,13 +229,31 @@ apiRouter.post('/projects', (req: AuthenticatedRequest, res) => {
   });
   if (!decision.allowed) return deny(res, decision);
 
+  const normalizedCode = data.code.trim().toUpperCase();
+  if (
+    memoryStore.projects.some(
+      (p) => !p.deletedAt && p.organizationId === user.organizationId && p.code.toUpperCase() === normalizedCode,
+    )
+  ) {
+    res.status(409).json({ error: 'duplicate_project_code', message: `Project code "${normalizedCode}" already exists.` });
+    return;
+  }
+  if (!memoryStore.users.some((u) => u.id === data.ownerId && u.organizationId === user.organizationId)) {
+    res.status(400).json({ error: 'invalid_owner', message: 'Project owner does not exist in this organization.' });
+    return;
+  }
+  if (data.targetDate < data.startDate) {
+    res.status(400).json({ error: 'invalid_date_range', message: 'Target date cannot be earlier than start date.' });
+    return;
+  }
+
   const projectId = `proj-${crypto.randomUUID().slice(0, 6)}`;
   const boardId = `board-${projectId}`;
   const project = {
     id: projectId,
     organizationId: user.organizationId,
     portfolioId: data.portfolioId,
-    code: data.code.toUpperCase(),
+    code: normalizedCode,
     name: data.name,
     description: data.description,
     ownerId: data.ownerId,
@@ -363,7 +382,7 @@ const moveTaskSchema = z.object({
 apiRouter.post('/tasks/:id/move', (req: AuthenticatedRequest, res) => {
   const user = req.auth!.user;
   const taskId = String(req.params.id);
-  const task = memoryStore.tasks.find((t) => t.id === taskId);
+  const task = memoryStore.tasks.find((t) => t.id === taskId && !t.deletedAt);
   if (!task) {
     res.status(404).json({ error: 'not_found' });
     return;
@@ -389,21 +408,26 @@ apiRouter.post('/tasks/:id/move', (req: AuthenticatedRequest, res) => {
   }
 
   const board = memoryStore.boards.find((b) => b.id === task.boardId);
-  const targetCol = board?.columns.find((c) => c.id === parsed.data.targetColumnId);
-  if (!board || !targetCol) {
-    res.status(400).json({ error: 'invalid_column' });
+  const check = validateTaskTransition({
+    board,
+    targetColumnId: parsed.data.targetColumnId,
+    currentReviewStatus: task.reviewStatus,
+  });
+  if (!check.ok) {
+    res.status(check.status).json({ error: check.error, message: check.message });
     return;
   }
 
+  const targetCol = check.targetColumn;
   const beforeColId = task.columnId;
   task.columnId = targetCol.id;
   task.positionRank = rankBetween(parsed.data.prevRank, parsed.data.nextRank);
   task.updatedAt = new Date().toISOString();
   task.version++;
-  if (targetCol.isReviewGate) task.reviewStatus = 'pending';
+  task.reviewStatus = check.nextReviewStatus;
 
   // Check WIP limit and emit domain event if exceeded
-  const colCount = memoryStore.tasks.filter((t) => t.columnId === targetCol.id).length;
+  const colCount = memoryStore.tasks.filter((t) => !t.deletedAt && t.columnId === targetCol.id).length;
   const wipExceeded = targetCol.wipLimit !== null && colCount > targetCol.wipLimit;
 
   eventBus.publish(user.organizationId, 'card.moved', 'task', task.id, {
@@ -417,7 +441,7 @@ apiRouter.post('/tasks/:id/move', (req: AuthenticatedRequest, res) => {
 
   if (wipExceeded) {
     eventBus.publish(user.organizationId, 'wip.exceeded', 'board_column', targetCol.id, {
-      boardId: board.id,
+      boardId: board!.id,
       columnName: targetCol.name,
       currentCount: colCount,
       wipLimit: targetCol.wipLimit,
@@ -650,6 +674,10 @@ apiRouter.post('/rbac/users/:id/role', (req: AuthenticatedRequest, res) => {
   const parsed = z.object({ roleKey: z.string() }).safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'validation_error' });
+    return;
+  }
+  if (!memoryStore.getAllRoles().some((r) => r.key === parsed.data.roleKey)) {
+    res.status(400).json({ error: 'invalid_role', message: `Role "${parsed.data.roleKey}" does not exist.` });
     return;
   }
   const target = memoryStore.users.find((u) => u.id === targetUserId);

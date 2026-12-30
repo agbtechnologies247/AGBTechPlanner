@@ -110,6 +110,9 @@ interface PlannerContextValue {
   updateTask: (taskId: string, patch: Partial<Task>) => boolean;
   moveTask: (taskId: string, targetColumnId: string, prevRank?: string | null, nextRank?: string | null) => boolean;
   deleteTask: (taskId: string) => boolean;
+  addTaskDependency: (taskId: string, blockedByTaskId: string) => boolean;
+  removeTaskDependency: (taskId: string, blockedByTaskId: string) => boolean;
+  addTaskAttachment: (taskId: string, name: string, url: string) => boolean;
   addComment: (taskId: string, body: string) => boolean;
   reviewTask: (taskId: string, decision: 'approve' | 'reject', note: string) => boolean;
   // Risks, Resources, RBAC, Settings
@@ -921,7 +924,6 @@ export function PlannerProvider({ children }: { children: React.ReactNode }) {
     const keys = [
       'title',
       'description',
-      'columnId',
       'priority',
       'assigneeId',
       'startDate',
@@ -930,9 +932,6 @@ export function PlannerProvider({ children }: { children: React.ReactNode }) {
       'estimateHours',
       'loggedHours',
       'subtasks',
-      'blockingIds',
-      'blockedByIds',
-      'attachments',
     ] as const;
     for (const k of keys) {
       if (k in patch) allowedPatch[k] = patch[k];
@@ -959,6 +958,11 @@ export function PlannerProvider({ children }: { children: React.ReactNode }) {
     });
     if (!d.allowed) {
       notify(d.reason, 'error');
+      return false;
+    }
+    const boardHasReviewGate = board.columns.some((c) => c.isReviewGate);
+    if (targetCol.isDoneColumn && boardHasReviewGate && task.reviewStatus !== 'approved') {
+      notify('This board requires independent review approval before a task can enter Done.', 'error');
       return false;
     }
     const snapshot = state;
@@ -1031,6 +1035,119 @@ export function PlannerProvider({ children }: { children: React.ReactNode }) {
     }));
     syncBackend(`/tasks/${taskId}`, { method: 'DELETE' }, snapshot, { label: 'task deletion' });
     notify(`Deleted ${task.taskKey}`, 'success');
+    return true;
+  };
+
+  const addTaskDependency = (taskId: string, blockedByTaskId: string) => {
+    const task = state.tasks.find((t) => t.id === taskId);
+    if (!task || blockedByTaskId === taskId) return false;
+    const project = state.projects.find((p) => p.id === task.projectId);
+    const d = can('task:edit', {
+      orgId: task.organizationId,
+      portfolioId: project?.portfolioId,
+      projectId: task.projectId,
+      boardId: task.boardId,
+      taskId,
+    });
+    if (!d.allowed) {
+      notify(d.reason, 'error');
+      return false;
+    }
+    const snapshot = state;
+    setState((prev) => ({
+      ...prev,
+      tasks: prev.tasks.map((t) => {
+        if (t.id === taskId && !t.blockedByIds.includes(blockedByTaskId)) {
+          return { ...t, blockedByIds: [...t.blockedByIds, blockedByTaskId] };
+        }
+        if (t.id === blockedByTaskId && !t.blockingIds.includes(taskId)) {
+          return { ...t, blockingIds: [...t.blockingIds, taskId] };
+        }
+        return t;
+      }),
+    }));
+    syncBackend(
+      `/tasks/${taskId}/dependencies`,
+      { method: 'POST', body: { blockedByTaskId } },
+      snapshot,
+      { label: 'dependency link' },
+    );
+    return true;
+  };
+
+  const removeTaskDependency = (taskId: string, blockedByTaskId: string) => {
+    const task = state.tasks.find((t) => t.id === taskId);
+    if (!task) return false;
+    const project = state.projects.find((p) => p.id === task.projectId);
+    const d = can('task:edit', {
+      orgId: task.organizationId,
+      portfolioId: project?.portfolioId,
+      projectId: task.projectId,
+      boardId: task.boardId,
+      taskId,
+    });
+    if (!d.allowed) {
+      notify(d.reason, 'error');
+      return false;
+    }
+    const snapshot = state;
+    setState((prev) => ({
+      ...prev,
+      tasks: prev.tasks.map((t) => {
+        if (t.id === taskId) {
+          return { ...t, blockedByIds: t.blockedByIds.filter((id) => id !== blockedByTaskId) };
+        }
+        if (t.id === blockedByTaskId) {
+          return { ...t, blockingIds: t.blockingIds.filter((id) => id !== taskId) };
+        }
+        return t;
+      }),
+    }));
+    syncBackend(
+      `/tasks/${taskId}/dependencies/${blockedByTaskId}`,
+      { method: 'DELETE' },
+      snapshot,
+      { label: 'dependency removal' },
+    );
+    return true;
+  };
+
+  const addTaskAttachment = (taskId: string, name: string, url: string) => {
+    const task = state.tasks.find((t) => t.id === taskId);
+    if (!task) return false;
+    const project = state.projects.find((p) => p.id === task.projectId);
+    const d = can('task:edit', {
+      orgId: task.organizationId,
+      portfolioId: project?.portfolioId,
+      projectId: task.projectId,
+      boardId: task.boardId,
+      taskId,
+    });
+    if (!d.allowed) {
+      notify(d.reason, 'error');
+      return false;
+    }
+    const snapshot = state;
+    setState((prev) => ({
+      ...prev,
+      tasks: prev.tasks.map((t) =>
+        t.id === taskId
+          ? {
+              ...t,
+              attachments: [
+                ...t.attachments,
+                { id: `att-${Date.now()}`, name, url, kind: 'link', avScanStatus: 'clean', uploadedAt: new Date().toISOString() },
+              ],
+            }
+          : t,
+      ),
+    }));
+    syncBackend(
+      `/tasks/${taskId}/attachments`,
+      { method: 'POST', body: { name, url } },
+      snapshot,
+      { label: 'attachment' },
+    );
     return true;
   };
 
@@ -1664,6 +1781,9 @@ export function PlannerProvider({ children }: { children: React.ReactNode }) {
         updateTask,
         moveTask,
         deleteTask,
+        addTaskDependency,
+        removeTaskDependency,
+        addTaskAttachment,
         addComment,
         reviewTask,
         createRisk,

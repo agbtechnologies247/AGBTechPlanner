@@ -26,7 +26,11 @@ export function TaskDrawer({ taskId, onClose }: { taskId: string | null; onClose
     visibleUsers,
     can,
     updateTask,
+    moveTask,
     deleteTask,
+    addTaskDependency,
+    removeTaskDependency,
+    addTaskAttachment,
     addComment,
     reviewTask,
   } = usePlanner();
@@ -154,7 +158,7 @@ export function TaskDrawer({ taskId, onClose }: { taskId: string | null; onClose
               <select
                 disabled={!canEdit}
                 value={task.columnId}
-                onChange={(e) => updateTask(task.id, { columnId: e.target.value })}
+                onChange={(e) => moveTask(task.id, e.target.value)}
                 className="w-full px-1.5 py-1 rounded border border-[var(--border)] bg-[var(--surface)] text-xs"
               >
                 {board?.columns.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
@@ -329,7 +333,7 @@ export function TaskDrawer({ taskId, onClose }: { taskId: string | null; onClose
                   <span key={bid} className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/20 text-[11px]">
                     Blocked by {ref?.taskKey ?? bid}
                     {canEdit && (
-                      <button onClick={() => updateTask(task.id, { blockedByIds: task.blockedByIds.filter((i) => i !== bid) })}>
+                      <button onClick={() => removeTaskDependency(task.id, bid)}>
                         <X className="w-3 h-3" />
                       </button>
                     )}
@@ -342,7 +346,7 @@ export function TaskDrawer({ taskId, onClose }: { taskId: string | null; onClose
                   <span key={bid} className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20 text-[11px]">
                     Blocks {ref?.taskKey ?? bid}
                     {canEdit && (
-                      <button onClick={() => updateTask(task.id, { blockingIds: task.blockingIds.filter((i) => i !== bid) })}>
+                      <button onClick={() => removeTaskDependency(bid, task.id)}>
                         <X className="w-3 h-3" />
                       </button>
                     )}
@@ -359,7 +363,7 @@ export function TaskDrawer({ taskId, onClose }: { taskId: string | null; onClose
                 onChange={(e) => {
                   const val = e.target.value;
                   if (val && !task.blockedByIds.includes(val)) {
-                    updateTask(task.id, { blockedByIds: [...task.blockedByIds, val] });
+                    addTaskDependency(task.id, val);
                   }
                   e.target.value = '';
                 }}
@@ -395,9 +399,7 @@ export function TaskDrawer({ taskId, onClose }: { taskId: string | null; onClose
                 <button
                   onClick={() => {
                     if (!linkName.trim() || !linkUrl.trim()) return;
-                    updateTask(task.id, {
-                      attachments: [...task.attachments, { id: `att-${Date.now()}`, name: linkName.trim(), url: linkUrl.trim(), kind: 'link', avScanStatus: 'clean', uploadedAt: new Date().toISOString() }],
-                    });
+                    addTaskAttachment(task.id, linkName.trim(), linkUrl.trim());
                     setLinkName('');
                     setLinkUrl('');
                   }}
