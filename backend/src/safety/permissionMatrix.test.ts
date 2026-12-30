@@ -114,6 +114,7 @@ const PERMISSION_MATRIX: MatrixRow[] = [
   { method: 'GET', route: '/api/v1/integrations/github/projects', probePath: '/api/v1/integrations/github/projects', unauthAllowed: false, guestDenied: 403, viewerDenied: 403 },
   { method: 'POST', route: '/api/v1/integrations/github/import', probePath: '/api/v1/integrations/github/import', unauthAllowed: false, guestDenied: 403, viewerDenied: 403 },
   { method: 'POST', route: '/api/v1/integrations/github/sync', probePath: '/api/v1/integrations/github/sync', unauthAllowed: false, guestDenied: 403, viewerDenied: 403 },
+  { method: 'PATCH', route: '/api/v1/integrations/:id/mapping', probePath: '/api/v1/integrations/int-missing/mapping', unauthAllowed: false, guestDenied: 403, viewerDenied: 403 },
   { method: 'DELETE', route: '/api/v1/integrations/:id', probePath: '/api/v1/integrations/int-missing', unauthAllowed: false, guestDenied: 403, viewerDenied: 403 },
 ];
 

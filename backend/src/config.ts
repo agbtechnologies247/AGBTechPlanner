@@ -23,6 +23,8 @@ export interface RuntimeConfig {
   databaseUrl: string;
   jwtSecret: string;
   webhookSecret: string;
+  tokenEncryptionKey: string;
+  githubWebhookSecret: string;
   rateLimitMaxPerMin: number;
   googleClientId: string;
   googleClientSecret: string;
@@ -52,6 +54,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): RuntimeConfig 
     databaseUrl: env.DATABASE_URL ?? '',
     jwtSecret: env.JWT_SECRET ?? DEV_JWT_DEFAULT,
     webhookSecret: env.WEBHOOK_SIGNING_SECRET ?? DEV_WEBHOOK_DEFAULT,
+    tokenEncryptionKey: env.TOKEN_ENCRYPTION_KEY ?? '',
+    githubWebhookSecret: env.GITHUB_WEBHOOK_SECRET ?? '',
     rateLimitMaxPerMin: Number(env.RATE_LIMIT_MAX_PER_MIN ?? 240),
 
     // Google OAuth 2.0 / OIDC (NEVER expose GOOGLE_CLIENT_SECRET to frontend)
@@ -105,6 +109,14 @@ export function validateProductionConfig(
   }
   if (!cfg.webhookSecret || KNOWN_DEV_SECRETS.has(cfg.webhookSecret) || cfg.webhookSecret.length < 16) {
     errors.push('WEBHOOK_SIGNING_SECRET must be set to a strong non-default secret (>= 16 chars) in production.');
+  }
+  if (!cfg.tokenEncryptionKey || KNOWN_DEV_SECRETS.has(cfg.tokenEncryptionKey) || cfg.tokenEncryptionKey.length < 32) {
+    errors.push('TOKEN_ENCRYPTION_KEY must be set to a dedicated secret (>= 32 chars) in production.');
+  } else if (cfg.tokenEncryptionKey === cfg.jwtSecret) {
+    errors.push('TOKEN_ENCRYPTION_KEY must be distinct from JWT_SECRET in production.');
+  }
+  if (!cfg.githubWebhookSecret || KNOWN_DEV_SECRETS.has(cfg.githubWebhookSecret) || cfg.githubWebhookSecret.length < 16) {
+    errors.push('GITHUB_WEBHOOK_SECRET must be set to a dedicated secret (>= 16 chars) in production.');
   }
   if (cfg.googleClientSecret && KNOWN_DEV_SECRETS.has(cfg.googleClientSecret)) {
     errors.push('GOOGLE_CLIENT_SECRET cannot use a placeholder default in production.');
