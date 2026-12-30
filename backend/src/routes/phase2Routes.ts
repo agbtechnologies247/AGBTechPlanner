@@ -526,10 +526,27 @@ phase2Router.patch('/tasks/:id', (req: AuthenticatedRequest, res) => {
       columnId: z.string().optional(),
       priority: z.enum(['critical', 'high', 'medium', 'low']).optional(),
       assigneeId: z.string().nullable().optional(),
+      startDate: z.string().optional(),
       dueDate: z.string().optional(),
       labels: z.array(z.string()).optional(),
       estimateHours: z.number().nonnegative().optional(),
       loggedHours: z.number().nonnegative().optional(),
+      subtasks: z.array(z.object({ id: z.string(), title: z.string(), isDone: z.boolean() })).optional(),
+      blockingIds: z.array(z.string()).optional(),
+      blockedByIds: z.array(z.string()).optional(),
+      attachments: z
+        .array(
+          z.object({
+            id: z.string(),
+            name: z.string(),
+            url: z.string(),
+            kind: z.enum(['link', 'file']),
+            sizeBytes: z.number().optional(),
+            avScanStatus: z.enum(['pending', 'clean', 'quarantined']),
+            uploadedAt: z.string(),
+          }),
+        )
+        .optional(),
     })
     .safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: 'validation_error', details: parsed.error.flatten() });
@@ -808,10 +825,11 @@ phase2Router.post('/rbac/users', (req: AuthenticatedRequest, res) => {
     defaultRole: parsed.data.roleKey,
   };
   memoryStore.users.push(newUser);
-  if (parsed.data.roleKey !== 'guest') {
+  if (parsed.data.roleKey === 'org_admin' || parsed.data.roleKey === 'resource_manager') {
     memoryStore.roleBindings.push({ id: `rb-${crypto.randomUUID().slice(0, 6)}`, organizationId: user.organizationId, userId: newUser.id, roleKey: parsed.data.roleKey, scopeType: 'org', scopeId: user.organizationId, grantedBy: user.id, createdAt: new Date().toISOString() });
   }
   memoryStore.appendAudit(user.id, user.defaultRole, 'user.created', 'org', user.organizationId, `Created user ${emailLower} (${parsed.data.roleKey}).`);
+  eventBus.publish(user.organizationId, 'rbac.changed', 'user', newUser.id, { user: newUser });
   res.status(201).json(newUser);
 });
 
@@ -823,9 +841,30 @@ phase2Router.post('/rbac/bindings', (req: AuthenticatedRequest, res) => {
   const parsed = z.object({ userId: z.string(), roleKey: z.string(), scopeType: z.enum(['org', 'portfolio', 'project', 'board', 'task']), scopeId: z.string() }).safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: 'validation_error' });
 
+  // Prevent duplicate identical bindings
+  const existing = memoryStore.roleBindings.find(
+    (b) =>
+      b.userId === parsed.data.userId &&
+      b.roleKey === parsed.data.roleKey &&
+      b.scopeType === parsed.data.scopeType &&
+      b.scopeId === parsed.data.scopeId,
+  );
+  if (existing) {
+    res.status(200).json(existing);
+    return;
+  }
+
+  // Promote Guest user out of guest isolation when granted a real scoped role binding
+  const targetUser = memoryStore.users.find((u) => u.id === parsed.data.userId);
+  if (targetUser && parsed.data.roleKey !== 'guest' && targetUser.isGuest) {
+    targetUser.isGuest = false;
+    if (targetUser.defaultRole === 'guest') targetUser.defaultRole = parsed.data.roleKey;
+  }
+
   const binding = { id: `rb-${crypto.randomUUID().slice(0, 6)}`, organizationId: user.organizationId, ...parsed.data, grantedBy: user.id, createdAt: new Date().toISOString() };
   memoryStore.roleBindings.unshift(binding);
-  memoryStore.appendAudit(user.id, user.defaultRole, 'role.binding.created', binding.scopeType, binding.scopeId, `Granted ${binding.roleKey} to ${binding.userId}.`);
+  memoryStore.appendAudit(user.id, user.defaultRole, 'role.binding.created', binding.scopeType, binding.scopeId, `Granted ${binding.roleKey} to ${binding.userId} on ${binding.scopeType}:${binding.scopeId}.`);
+  eventBus.publish(user.organizationId, 'rbac.changed', 'role_binding', binding.id, { binding });
   res.status(201).json(binding);
 });
 
@@ -835,6 +874,7 @@ phase2Router.delete('/rbac/bindings/:id', (req: AuthenticatedRequest, res) => {
   if (!perm.allowed) return deny(res, perm);
   memoryStore.roleBindings = memoryStore.roleBindings.filter((b) => b.id !== req.params.id);
   memoryStore.appendAudit(user.id, user.defaultRole, 'role.binding.removed', 'org', user.organizationId, `Removed role binding ${req.params.id}.`);
+  eventBus.publish(user.organizationId, 'rbac.changed', 'role_binding', String(req.params.id), { deleted: true });
   res.json({ deleted: true });
 });
 
@@ -858,6 +898,7 @@ phase2Router.post('/rbac/overrides', (req: AuthenticatedRequest, res) => {
   const ov = { id: `ov-${crypto.randomUUID().slice(0, 6)}`, organizationId: user.organizationId, ...parsed.data, createdBy: user.id, createdAt: new Date().toISOString() };
   memoryStore.policyOverrides.unshift(ov);
   memoryStore.appendAudit(user.id, user.defaultRole, 'policy.override.created', ov.scopeType, ov.scopeId, `Added explicit ${ov.effect.toUpperCase()} for ${ov.action}.`);
+  eventBus.publish(user.organizationId, 'rbac.changed', 'policy_override', ov.id, { ov });
   res.status(201).json(ov);
 });
 
@@ -867,6 +908,7 @@ phase2Router.delete('/rbac/overrides/:id', (req: AuthenticatedRequest, res) => {
   if (!perm.allowed) return deny(res, perm);
   memoryStore.policyOverrides = memoryStore.policyOverrides.filter((o) => o.id !== req.params.id);
   memoryStore.appendAudit(user.id, user.defaultRole, 'policy.override.removed', 'org', user.organizationId, `Removed override ${req.params.id}.`);
+  eventBus.publish(user.organizationId, 'rbac.changed', 'policy_override', String(req.params.id), { deleted: true });
   res.json({ deleted: true });
 });
 
@@ -876,6 +918,7 @@ phase2Router.delete('/rbac/guest-shares/:id', (req: AuthenticatedRequest, res) =
   if (!perm.allowed) return deny(res, perm);
   memoryStore.guestShares = memoryStore.guestShares.filter((g) => g.id !== req.params.id);
   memoryStore.appendAudit(user.id, user.defaultRole, 'guest.share.revoked', 'org', user.organizationId, `Revoked guest share ${req.params.id}.`);
+  eventBus.publish(user.organizationId, 'rbac.changed', 'guest_share', String(req.params.id), { deleted: true });
   res.json({ deleted: true });
 });
 

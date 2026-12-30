@@ -639,6 +639,9 @@ apiRouter.patch('/rbac/roles/:key/permissions', (req: AuthenticatedRequest, res)
 });
 
 // Promote / assign primary role to any user (e.g. Guest -> Member / PM / Org Admin)
+// Least-privilege rule: ONLY `org_admin` and `resource_manager` receive an org-wide binding.
+// `portfolio_manager`, `project_manager`, `member`, `reviewer`, `viewer`, and `guest`
+// ONLY see explicitly assigned portfolios and projects (no hidden org-wide read grant).
 apiRouter.post('/rbac/users/:id/role', (req: AuthenticatedRequest, res) => {
   const user = req.auth!.user;
   const targetUserId = String(req.params.id);
@@ -655,15 +658,19 @@ apiRouter.post('/rbac/users/:id/role', (req: AuthenticatedRequest, res) => {
     res.status(404).json({ error: 'user_not_found' });
     return;
   }
+  if (isSuperAdminEmail(target.email) && parsed.data.roleKey !== 'org_admin') {
+    res.status(400).json({ error: 'super_admin_protected', message: 'Super Admin must keep the Org Admin role.' });
+    return;
+  }
   const prevRole = target.defaultRole;
   target.defaultRole = parsed.data.roleKey;
   target.isGuest = parsed.data.roleKey === 'guest';
 
-  // Keep org-level binding aligned cleanly
+  // Clear stale org-level bindings; preserve explicit portfolio/project bindings!
   memoryStore.roleBindings = memoryStore.roleBindings.filter(
     (rb) => !(rb.userId === targetUserId && rb.scopeType === 'org' && rb.scopeId === user.organizationId),
   );
-  if (parsed.data.roleKey !== 'guest') {
+  if (parsed.data.roleKey === 'org_admin' || parsed.data.roleKey === 'resource_manager') {
     memoryStore.roleBindings.push({
       id: `rb-${crypto.randomUUID().slice(0, 6)}`,
       organizationId: user.organizationId,
@@ -705,8 +712,11 @@ apiRouter.delete('/rbac/users/:id', (req: AuthenticatedRequest, res) => {
   }
   memoryStore.users.splice(idx, 1);
   memoryStore.roleBindings = memoryStore.roleBindings.filter((rb) => rb.userId !== targetUserId);
+  memoryStore.policyOverrides = memoryStore.policyOverrides.filter((o) => o.userId !== targetUserId);
+  memoryStore.guestShares = memoryStore.guestShares.filter((g) => g.guestUserId !== targetUserId);
   memoryStore.resources = memoryStore.resources.filter((r) => r.userId !== targetUserId);
   memoryStore.appendAudit(user.id, user.defaultRole, 'user.deleted', 'org', user.organizationId, `Removed user ${target.email}.`);
+  eventBus.publish(user.organizationId, 'rbac.changed', 'user', targetUserId, { deleted: true });
   res.json({ deleted: true, id: targetUserId });
 });
 

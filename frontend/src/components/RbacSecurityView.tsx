@@ -29,6 +29,7 @@ export function RbacSecurityView() {
     notify,
     getAllRoles,
     toggleRolePermission,
+    applyRolePermissionChanges,
     createCustomRole,
     setUserRole,
     addUser,
@@ -100,6 +101,9 @@ export function RbacSecurityView() {
       : rbScopeType === 'portfolio'
         ? state.portfolios.map((pf) => ({ id: pf.id, label: `${pf.code} — ${pf.name}` }))
         : state.projects.map((p) => ({ id: p.id, label: `${p.code} — ${p.name}` }));
+
+  const activeRbUser = state.users.some((u) => u.id === rbUser) ? rbUser : (state.users[0]?.id ?? '');
+  const activeRbScopeId = scopeOptions.some((o) => o.id === rbScopeId) ? rbScopeId : (scopeOptions[0]?.id ?? '');
 
   return (
     <div className="space-y-4">
@@ -256,7 +260,7 @@ export function RbacSecurityView() {
                 <Users className="w-4 h-4 text-indigo-500" /> Workspace Users &amp; Default Roles ({state.users.length})
               </span>
               <span className="text-[11px] text-[var(--text-muted)]">
-                Promote new Google Guest users here — changes take effect immediately.
+                Only <strong>Org Admin</strong> / <strong>Resource Manager</strong> are org-wide. Other roles see only assigned portfolios &amp; projects.
               </span>
             </div>
             <div className="overflow-x-auto">
@@ -265,14 +269,16 @@ export function RbacSecurityView() {
                   <tr className="border-b border-[var(--border)] text-[10px] uppercase text-[var(--text-muted)] bg-[var(--surface-muted)]/30">
                     <th className="py-2 px-3">User</th>
                     <th className="py-2 px-3">Email</th>
-                    <th className="py-2 px-3">Department</th>
                     <th className="py-2 px-3">Role</th>
+                    <th className="py-2 px-3">Assigned Scopes</th>
                     <th className="py-2 px-3 text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[var(--border)]">
                   {state.users.map((u) => {
                     const isSuper = Boolean(u.isSuperAdmin);
+                    const userBindings = state.roleBindings.filter((rb) => rb.userId === u.id);
+                    const userShares = state.guestShares.filter((g) => g.guestUserId === u.id);
                     return (
                       <tr key={u.id} className="hover:bg-[var(--surface-muted)]/30">
                         <td className="py-2.5 px-3">
@@ -294,9 +300,9 @@ export function RbacSecurityView() {
                           </div>
                         </td>
                         <td className="py-2.5 px-3 font-mono text-[11px] text-[var(--text-muted)]">{u.email}</td>
-                        <td className="py-2.5 px-3 text-[var(--text-muted)]">{u.department}</td>
                         <td className="py-2.5 px-3">
                           <select
+                            aria-label={`Default role for ${u.email}`}
                             disabled={!canManageUsers || isSuper}
                             value={u.defaultRole}
                             onChange={(e) => setUserRole(u.id, e.target.value)}
@@ -306,6 +312,42 @@ export function RbacSecurityView() {
                               <option key={r.key} value={r.key}>{r.name}</option>
                             ))}
                           </select>
+                        </td>
+                        <td className="py-2.5 px-3">
+                          <div className="flex flex-wrap gap-1">
+                            {userBindings.map((rb) => {
+                              const label =
+                                rb.scopeType === 'org'
+                                  ? 'Org-wide'
+                                  : rb.scopeType === 'portfolio'
+                                    ? `PF: ${state.portfolios.find((p) => p.id === rb.scopeId)?.code ?? rb.scopeId}`
+                                    : rb.scopeType === 'project'
+                                      ? `Proj: ${state.projects.find((p) => p.id === rb.scopeId)?.code ?? rb.scopeId}`
+                                      : `${rb.scopeType}:${rb.scopeId}`;
+                              return (
+                                <span
+                                  key={rb.id}
+                                  className="px-1.5 py-0.5 rounded text-[10px] font-mono bg-indigo-500/10 text-indigo-700 dark:text-indigo-300"
+                                  title={`${rb.roleKey} @ ${rb.scopeType}:${rb.scopeId}`}
+                                >
+                                  {label}
+                                </span>
+                              );
+                            })}
+                            {userShares.map((gs) => (
+                              <span
+                                key={gs.id}
+                                className="px-1.5 py-0.5 rounded text-[10px] font-mono bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                              >
+                                Share: {state.projects.find((p) => p.id === gs.scopeId)?.code ?? gs.scopeId}
+                              </span>
+                            ))}
+                            {userBindings.length === 0 && userShares.length === 0 && (
+                              <span className="text-[10px] text-amber-600 dark:text-amber-400">
+                                None (assign below)
+                              </span>
+                            )}
+                          </div>
                         </td>
                         <td className="py-2.5 px-3 text-right">
                           {canManageUsers && !isSuper ? (
@@ -368,8 +410,8 @@ export function RbacSecurityView() {
               <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4 space-y-3">
                 <h3 className="text-sm font-semibold">Assign Scoped Role Binding</h3>
                 <div className="grid grid-cols-2 gap-2">
-                  <select value={rbUser} onChange={(e) => setRbUser(e.target.value)} className="px-2 py-1.5 rounded border border-[var(--border)] bg-[var(--bg)]">
-                    {state.users.map((u) => <option key={u.id} value={u.id}>{u.fullName}</option>)}
+                  <select value={activeRbUser} onChange={(e) => setRbUser(e.target.value)} className="px-2 py-1.5 rounded border border-[var(--border)] bg-[var(--bg)]">
+                    {state.users.map((u) => <option key={u.id} value={u.id}>{u.fullName} ({u.email})</option>)}
                   </select>
                   <select value={rbRole} onChange={(e) => setRbRole(e.target.value)} className="px-2 py-1.5 rounded border border-[var(--border)] bg-[var(--bg)]">
                     {allRoles.map((r) => <option key={r.key} value={r.key}>{r.name}</option>)}
@@ -391,26 +433,39 @@ export function RbacSecurityView() {
                     <option value="portfolio">Portfolio</option>
                     <option value="project">Project</option>
                   </select>
-                  <select value={rbScopeId} onChange={(e) => setRbScopeId(e.target.value)} className="px-2 py-1.5 rounded border border-[var(--border)] bg-[var(--bg)]">
+                  <select value={activeRbScopeId} onChange={(e) => setRbScopeId(e.target.value)} className="px-2 py-1.5 rounded border border-[var(--border)] bg-[var(--bg)]">
                     {scopeOptions.map((o) => <option key={o.id} value={o.id}>{o.label}</option>)}
                   </select>
                 </div>
                 <button
                   type="button"
-                  onClick={() => rbUser && rbScopeId && addRoleBinding(rbUser, rbRole, rbScopeType, rbScopeId)}
+                  onClick={() => activeRbUser && activeRbScopeId && addRoleBinding(activeRbUser, rbRole, rbScopeType, activeRbScopeId)}
                   className="px-3 py-1.5 rounded bg-indigo-600 text-white font-medium hover:bg-indigo-700"
                 >
                   Grant Binding
                 </button>
-                <div className="max-h-36 overflow-y-auto divide-y divide-[var(--border)] border border-[var(--border)] rounded-lg">
-                  {state.roleBindings.slice(0, 12).map((rb) => {
+                <div className="max-h-48 overflow-y-auto divide-y divide-[var(--border)] border border-[var(--border)] rounded-lg">
+                  {state.roleBindings.map((rb) => {
                     const u = state.users.find((x) => x.id === rb.userId);
+                    const scopeLabel =
+                      rb.scopeType === 'org'
+                        ? `Org: ${state.organization.name}`
+                        : rb.scopeType === 'portfolio'
+                          ? `Portfolio: ${state.portfolios.find((p) => p.id === rb.scopeId)?.name ?? rb.scopeId}`
+                          : rb.scopeType === 'project'
+                            ? `Project: ${state.projects.find((p) => p.id === rb.scopeId)?.name ?? rb.scopeId}`
+                            : `${rb.scopeType}:${rb.scopeId}`;
                     return (
                       <div key={rb.id} className="px-2.5 py-1.5 flex items-center justify-between text-[11px]">
                         <span className="truncate">
-                          <strong>{u?.fullName.split(' ')[0] ?? rb.userId}</strong> → <code className="font-mono">{rb.roleKey}</code> @ {rb.scopeType}:{rb.scopeId}
+                          <strong>{u?.email ?? rb.userId}</strong> → <code className="font-mono">{rb.roleKey}</code> @ {scopeLabel}
                         </span>
-                        <button onClick={() => removeRoleBinding(rb.id)} className="text-[var(--text-muted)] hover:text-rose-500 ml-2">
+                        <button
+                          type="button"
+                          aria-label={`Remove binding for ${u?.email ?? rb.userId}`}
+                          onClick={() => removeRoleBinding(rb.id)}
+                          className="text-[var(--text-muted)] hover:text-rose-500 ml-2 shrink-0"
+                        >
                           <Trash2 className="w-3 h-3" />
                         </button>
                       </div>
@@ -702,7 +757,7 @@ export function RbacSecurityView() {
         confirmLabel="Save Changes"
         onCancel={() => setShowDiffModal(false)}
         onConfirm={() => {
-          pendingDiff.forEach((d) => toggleRolePermission(d.roleKey, d.action));
+          applyRolePermissionChanges(pendingDiff);
           setPendingDiff([]);
           setShowDiffModal(false);
           notify('Permission matrix updated & audited', 'success');

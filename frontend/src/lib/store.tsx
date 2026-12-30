@@ -121,6 +121,7 @@ interface PlannerContextValue {
   deleteResource: (userId: string) => boolean;
   getAllRoles: () => RoleDefinition[];
   toggleRolePermission: (roleKey: string, action: Action) => boolean;
+  applyRolePermissionChanges: (changes: { roleKey: string; action: Action; grant: boolean }[]) => boolean;
   createCustomRole: (name: string, description: string, permissions: Action[]) => boolean;
   setUserRole: (userId: string, roleKey: string) => boolean;
   addUser: (fullName: string, email: string, roleKey: string, department: string) => boolean;
@@ -190,32 +191,62 @@ export function PlannerProvider({ children }: { children: React.ReactNode }) {
     const ws = res.data;
     setBackendOnline(true);
     setSyncState('synced');
-    setState((prev) => ({
-      ...prev,
-      organization: ws.organization ?? prev.organization,
-      currentUserId: ws.currentUser?.id ?? prev.currentUserId,
-      users: (ws.users ?? prev.users).map((u) => ({
-        ...u,
-        avatarColor: u.avatarColor || 'bg-indigo-600',
-      })),
-      portfolios: ws.portfolios ?? prev.portfolios,
-      projects: ws.projects ?? prev.projects,
-      milestones: ws.milestones ?? prev.milestones,
-      boards: ws.boards ?? prev.boards,
-      tasks: (ws.tasks ?? prev.tasks).map((t) => ({
-        ...t,
-        activity: t.activity ?? [],
-      })),
-      risks: ws.risks ?? prev.risks,
-      resources: ws.resources ?? prev.resources,
-      roleBindings: ws.roleBindings ?? prev.roleBindings,
-      policyOverrides: ws.policyOverrides ?? prev.policyOverrides,
-      guestShares: ws.guestShares ?? prev.guestShares,
-      auditLogs: ws.auditLogs ?? prev.auditLogs,
-      subscription: ws.subscription ?? prev.subscription,
-      webhooks: ws.webhooks ?? prev.webhooks,
-    }));
+    setState((prev) => {
+      const serverRoles = Array.isArray(ws.roles) && ws.roles.length > 0 ? ws.roles : null;
+      const nextCustomRoles = serverRoles ? serverRoles.filter((r) => !r.isSystem) : prev.customRoles;
+      const nextRoleOverrides: Record<string, Action[]> = serverRoles
+        ? Object.fromEntries(serverRoles.map((r) => [r.key, [...r.permissions]]))
+        : (prev.rolePermissionOverrides ?? {});
+
+      return {
+        ...prev,
+        organization: ws.organization ?? prev.organization,
+        currentUserId: ws.currentUser?.id ?? prev.currentUserId,
+        users: (ws.users ?? prev.users).map((u) => ({
+          ...u,
+          avatarColor: u.avatarColor || 'bg-indigo-600',
+        })),
+        portfolios: ws.portfolios ?? prev.portfolios,
+        projects: ws.projects ?? prev.projects,
+        milestones: ws.milestones ?? prev.milestones,
+        boards: ws.boards ?? prev.boards,
+        tasks: (ws.tasks ?? prev.tasks).map((t) => ({
+          ...t,
+          activity: t.activity ?? [],
+        })),
+        risks: ws.risks ?? prev.risks,
+        resources: ws.resources ?? prev.resources,
+        customRoles: nextCustomRoles,
+        rolePermissionOverrides: nextRoleOverrides,
+        roleBindings: ws.roleBindings ?? prev.roleBindings,
+        policyOverrides: ws.policyOverrides ?? prev.policyOverrides,
+        guestShares: ws.guestShares ?? prev.guestShares,
+        auditLogs: ws.auditLogs ?? prev.auditLogs,
+        subscription: ws.subscription ?? prev.subscription,
+        webhooks: ws.webhooks ?? prev.webhooks,
+      };
+    });
     queryClient.setQueryData(['workspace'], ws);
+  };
+
+  // Persist any state mutation to the real backend API (PostgreSQL) with rollback on error
+  const syncBackend = (
+    path: string,
+    options: { method: 'POST' | 'PATCH' | 'PUT' | 'DELETE'; body?: unknown },
+    rollbackState: PlannerState,
+    opts?: { refresh?: boolean; label?: string },
+  ) => {
+    if (!isAuthenticated || demoMode) return;
+    apiRequest(path, options).then((res) => {
+      if (!res.ok) {
+        setState(rollbackState);
+        notify(res.error || `Failed to save ${opts?.label ?? 'changes'} — reverted.`, 'error');
+        return;
+      }
+      if (opts?.refresh !== false) {
+        refreshFromBackend();
+      }
+    });
   };
 
   // Connect live SSE stream for cross-browser real-time updates
@@ -527,12 +558,33 @@ export function PlannerProvider({ children }: { children: React.ReactNode }) {
         { id: `${boardId}-done`, boardId, key: 'done', name: 'Done', position: 5, wipLimit: null, isReviewGate: false, isDoneColumn: true, policyNote: 'Completed.', color: 'emerald' },
       ],
     };
+    const snapshot = state;
     setState((prev) => ({
       ...prev,
       projects: [...prev.projects, newProject],
       boards: [...prev.boards, newBoard],
       auditLogs: appendAudit(prev, currentUser, 'project.created', 'project', projectId, `Created project ${newProject.code} (${newProject.name}).`),
     }));
+    syncBackend(
+      '/projects',
+      {
+        method: 'POST',
+        body: {
+          portfolioId: input.portfolioId,
+          code: input.code,
+          name: input.name,
+          description: input.description,
+          ownerId: input.ownerId,
+          priority: input.priority,
+          startDate: input.startDate,
+          targetDate: input.targetDate,
+          budgetInr: input.budgetInr,
+          tags: input.tags,
+        },
+      },
+      snapshot,
+      { label: 'project creation' },
+    );
     notify(`Created project ${newProject.code}`, 'success');
     return true;
   };
@@ -545,12 +597,14 @@ export function PlannerProvider({ children }: { children: React.ReactNode }) {
       notify(d.reason, 'error');
       return;
     }
+    const snapshot = state;
     const health = status === 'off_track' ? 'red' : status === 'at_risk' || status === 'on_hold' ? 'amber' : 'green';
     setState((prev) => ({
       ...prev,
       projects: prev.projects.map((p) => (p.id === projectId ? { ...p, status, health, version: p.version + 1 } : p)),
       auditLogs: appendAudit(prev, currentUser, 'portfolio.health_changed', 'project', projectId, `Changed ${project.code} status to ${status}.`),
     }));
+    syncBackend(`/projects/${projectId}/status`, { method: 'POST', body: { status } }, snapshot, { label: 'project status' });
   };
 
   const moveProjectStage = (projectId: string, stage: PortfolioStage) => {
@@ -564,11 +618,13 @@ export function PlannerProvider({ children }: { children: React.ReactNode }) {
       notify(d.reason, 'error');
       return false;
     }
+    const snapshot = state;
     setState((prev) => ({
       ...prev,
       projects: prev.projects.map((p) => (p.id === projectId ? { ...p, portfolioStage: stage, version: p.version + 1 } : p)),
       auditLogs: appendAudit(prev, currentUser, 'portfolio.stage_changed', 'project', projectId, `Moved ${project.code} to ${stage.replace('_', ' ')}.`),
     }));
+    syncBackend(`/projects/${projectId}/stage`, { method: 'POST', body: { stage } }, snapshot, { label: 'project stage' });
     notify(`Moved ${project.code} → ${stage.replace('_', ' ')}`, 'success');
     return true;
   };
@@ -585,6 +641,7 @@ export function PlannerProvider({ children }: { children: React.ReactNode }) {
       notify(d.reason, 'error');
       return false;
     }
+    const snapshot = state;
     setState((prev) => ({
       ...prev,
       projects: prev.projects.map((p) =>
@@ -594,6 +651,7 @@ export function PlannerProvider({ children }: { children: React.ReactNode }) {
       ),
       auditLogs: appendAudit(prev, currentUser, 'project.gate_approved', 'project', projectId, `Approved commitment gate for ${project.code}.`),
     }));
+    syncBackend(`/projects/${projectId}/approve-gate`, { method: 'POST' }, snapshot, { label: 'gate approval' });
     notify(`Commitment gate approved for ${project.code}`, 'success');
     return true;
   };
@@ -606,11 +664,13 @@ export function PlannerProvider({ children }: { children: React.ReactNode }) {
       notify(d.reason, 'error');
       return false;
     }
+    const snapshot = state;
     setState((prev) => ({
       ...prev,
       projects: prev.projects.map((p) => (p.id === projectId ? { ...p, isArchived: !p.isArchived } : p)),
       auditLogs: appendAudit(prev, currentUser, project.isArchived ? 'project.restored' : 'project.archived', 'project', projectId, `${project.isArchived ? 'Restored' : 'Archived'} ${project.code}.`),
     }));
+    syncBackend(`/projects/${projectId}/archive`, { method: 'POST' }, snapshot, { label: 'archive toggle' });
     return true;
   };
 
@@ -622,6 +682,7 @@ export function PlannerProvider({ children }: { children: React.ReactNode }) {
       notify(d.reason, 'error');
       return false;
     }
+    const snapshot = state;
     setState((prev) => ({
       ...prev,
       projects: prev.projects.filter((p) => p.id !== projectId),
@@ -632,6 +693,7 @@ export function PlannerProvider({ children }: { children: React.ReactNode }) {
       roleBindings: prev.roleBindings.filter((rb) => !(rb.scopeType === 'project' && rb.scopeId === projectId)),
       auditLogs: appendAudit(prev, currentUser, 'project.deleted', 'project', projectId, `Deleted project ${project.code} (${project.name}) and child items.`),
     }));
+    syncBackend(`/projects/${projectId}`, { method: 'DELETE' }, snapshot, { label: 'project deletion' });
     notify(`Deleted project ${project.code}`, 'success');
     return true;
   };
@@ -642,12 +704,14 @@ export function PlannerProvider({ children }: { children: React.ReactNode }) {
       notify(d.reason, 'error');
       return false;
     }
+    const snapshot = state;
     const id = `pf-${Date.now().toString(36)}`;
     setState((prev) => ({
       ...prev,
       portfolios: [...prev.portfolios, { id, code: code.toUpperCase(), name, description, managerId: currentUser.id, budgetInr }],
       auditLogs: appendAudit(prev, currentUser, 'portfolio.created', 'portfolio', id, `Created portfolio ${code.toUpperCase()} (${name}).`),
     }));
+    syncBackend('/portfolios', { method: 'POST', body: { code, name, description, budgetInr } }, snapshot, { label: 'portfolio creation' });
     notify(`Created portfolio ${code.toUpperCase()}`, 'success');
     return true;
   };
@@ -660,6 +724,7 @@ export function PlannerProvider({ children }: { children: React.ReactNode }) {
       notify(d.reason, 'error');
       return false;
     }
+    const snapshot = state;
     const childIds = new Set(state.projects.filter((p) => p.portfolioId === portfolioId).map((p) => p.id));
     setState((prev) => ({
       ...prev,
@@ -671,6 +736,7 @@ export function PlannerProvider({ children }: { children: React.ReactNode }) {
       risks: prev.risks.filter((r) => !childIds.has(r.projectId)),
       auditLogs: appendAudit(prev, currentUser, 'portfolio.deleted', 'portfolio', portfolioId, `Deleted portfolio ${pf.code} (${pf.name}).`),
     }));
+    syncBackend(`/portfolios/${portfolioId}`, { method: 'DELETE' }, snapshot, { label: 'portfolio deletion' });
     notify(`Deleted portfolio ${pf.code}`, 'success');
     return true;
   };
@@ -683,6 +749,7 @@ export function PlannerProvider({ children }: { children: React.ReactNode }) {
       notify(d.reason, 'error');
       return false;
     }
+    const snapshot = state;
     const key = name.toLowerCase().replace(/[^a-z0-9]+/g, '_');
     const newCol: BoardColumn = {
       id: `${boardId}-${key}-${Date.now().toString(36)}`,
@@ -701,6 +768,7 @@ export function PlannerProvider({ children }: { children: React.ReactNode }) {
       boards: prev.boards.map((b) => (b.id === boardId ? { ...b, columns: [...b.columns, newCol] } : b)),
       auditLogs: appendAudit(prev, currentUser, 'board.column.added', 'board', boardId, `Added column "${name}"${wipLimit ? ` (WIP ${wipLimit})` : ''}.`),
     }));
+    syncBackend(`/boards/${boardId}/columns`, { method: 'POST', body: { name, wipLimit, isReviewGate } }, snapshot, { label: 'column creation' });
     notify(`Added column "${name}"`, 'success');
     return true;
   };
@@ -713,6 +781,7 @@ export function PlannerProvider({ children }: { children: React.ReactNode }) {
       notify(d.reason, 'error');
       return false;
     }
+    const snapshot = state;
     setState((prev) => ({
       ...prev,
       boards: prev.boards.map((b) =>
@@ -722,6 +791,7 @@ export function PlannerProvider({ children }: { children: React.ReactNode }) {
       ),
       auditLogs: appendAudit(prev, currentUser, 'board.column.updated', 'board', boardId, `Updated column settings on ${board.name}.`),
     }));
+    syncBackend(`/boards/${boardId}/columns/${columnId}`, { method: 'PATCH', body: patch }, snapshot, { label: 'column update' });
     return true;
   };
 
@@ -737,6 +807,7 @@ export function PlannerProvider({ children }: { children: React.ReactNode }) {
       notify('Move all cards out of this column before deleting it.', 'warning');
       return false;
     }
+    const snapshot = state;
     setState((prev) => ({
       ...prev,
       boards: prev.boards.map((b) =>
@@ -744,6 +815,7 @@ export function PlannerProvider({ children }: { children: React.ReactNode }) {
       ),
       auditLogs: appendAudit(prev, currentUser, 'board.column.deleted', 'board', boardId, `Removed empty column from ${board.name}.`),
     }));
+    syncBackend(`/boards/${boardId}/columns/${columnId}`, { method: 'DELETE' }, snapshot, { label: 'column deletion' });
     return true;
   };
 
@@ -756,6 +828,7 @@ export function PlannerProvider({ children }: { children: React.ReactNode }) {
       notify(d.reason, 'error');
       return false;
     }
+    const snapshot = state;
     const targetColId = input.columnId ?? board.columns[0].id;
     const count = state.tasks.filter((t) => t.projectId === project.id).length + 101;
     const newTask: Task = {
@@ -792,6 +865,25 @@ export function PlannerProvider({ children }: { children: React.ReactNode }) {
       tasks: [newTask, ...prev.tasks],
       auditLogs: appendAudit(prev, currentUser, 'task.created', 'task', newTask.id, `Created ${newTask.taskKey}: ${newTask.title}`),
     }));
+    syncBackend(
+      '/tasks',
+      {
+        method: 'POST',
+        body: {
+          projectId: input.projectId,
+          columnId: targetColId,
+          title: input.title,
+          description: input.description,
+          assigneeId: input.assigneeId,
+          priority: input.priority,
+          dueDate: input.dueDate,
+          labels: input.labels,
+          estimateHours: input.estimateHours,
+        },
+      },
+      snapshot,
+      { label: 'task creation' },
+    );
     notify(`Created ${newTask.taskKey}`, 'success');
     return true;
   };
@@ -811,12 +903,36 @@ export function PlannerProvider({ children }: { children: React.ReactNode }) {
       notify(d.reason, 'error');
       return false;
     }
+    const snapshot = state;
     setState((prev) => ({
       ...prev,
       tasks: prev.tasks.map((t) =>
         t.id === taskId ? { ...t, ...patch, version: t.version + 1, updatedAt: new Date().toISOString() } : t,
       ),
     }));
+    const allowedPatch: Record<string, unknown> = {};
+    const keys = [
+      'title',
+      'description',
+      'columnId',
+      'priority',
+      'assigneeId',
+      'startDate',
+      'dueDate',
+      'labels',
+      'estimateHours',
+      'loggedHours',
+      'subtasks',
+      'blockingIds',
+      'blockedByIds',
+      'attachments',
+    ] as const;
+    for (const k of keys) {
+      if (k in patch) allowedPatch[k] = patch[k];
+    }
+    if (Object.keys(allowedPatch).length > 0) {
+      syncBackend(`/tasks/${taskId}`, { method: 'PATCH', body: allowedPatch }, snapshot, { refresh: false, label: 'task update' });
+    }
     return true;
   };
 
@@ -900,11 +1016,13 @@ export function PlannerProvider({ children }: { children: React.ReactNode }) {
       notify(d.reason, 'error');
       return false;
     }
+    const snapshot = state;
     setState((prev) => ({
       ...prev,
       tasks: prev.tasks.filter((t) => t.id !== taskId),
       auditLogs: appendAudit(prev, currentUser, 'task.deleted', 'task', taskId, `Deleted ${task.taskKey}: ${task.title}`),
     }));
+    syncBackend(`/tasks/${taskId}`, { method: 'DELETE' }, snapshot, { label: 'task deletion' });
     notify(`Deleted ${task.taskKey}`, 'success');
     return true;
   };
@@ -924,6 +1042,7 @@ export function PlannerProvider({ children }: { children: React.ReactNode }) {
       notify(d.reason, 'error');
       return false;
     }
+    const snapshot = state;
     setState((prev) => ({
       ...prev,
       tasks: prev.tasks.map((t) =>
@@ -939,6 +1058,7 @@ export function PlannerProvider({ children }: { children: React.ReactNode }) {
           : t,
       ),
     }));
+    syncBackend(`/tasks/${taskId}/comments`, { method: 'POST', body: { body } }, snapshot, { label: 'comment' });
     return true;
   };
 
@@ -955,6 +1075,7 @@ export function PlannerProvider({ children }: { children: React.ReactNode }) {
       notify(d.reason, 'error');
       return false;
     }
+    const snapshot = state;
     const board = state.boards.find((b) => b.id === task.boardId);
     const doneCol = board?.columns.find((c) => c.isDoneColumn);
     setState((prev) => ({
@@ -986,6 +1107,7 @@ export function PlannerProvider({ children }: { children: React.ReactNode }) {
       ),
       auditLogs: appendAudit(prev, currentUser, `task.review.${decision}d`, 'task', taskId, `${decision === 'approve' ? 'Approved' : 'Rejected'} ${task.taskKey}.`),
     }));
+    syncBackend(`/tasks/${taskId}/review`, { method: 'POST', body: { decision, note } }, snapshot, { label: 'task review' });
     notify(`${task.taskKey} ${decision === 'approve' ? 'approved' : 'rejected'}`, decision === 'approve' ? 'success' : 'warning');
     return true;
   };
@@ -998,12 +1120,14 @@ export function PlannerProvider({ children }: { children: React.ReactNode }) {
       notify(d.reason, 'error');
       return false;
     }
+    const snapshot = state;
     const entry: RiskDecision = { ...input, id: `rk-${Date.now().toString(36)}`, createdAt: new Date().toISOString() };
     setState((prev) => ({
       ...prev,
       risks: [entry, ...prev.risks],
       auditLogs: appendAudit(prev, currentUser, `${entry.entryType}.created`, 'project', project.id, `Logged ${entry.severity} ${entry.entryType}: ${entry.title}`),
     }));
+    syncBackend('/risks', { method: 'POST', body: { projectId: input.projectId, entryType: input.entryType, title: input.title, description: input.description, severity: input.severity, likelihood: input.likelihood, mitigation: input.mitigation, rollsUpToPortfolio: input.rollsUpToPortfolio } }, snapshot, { label: 'risk entry' });
     notify(`Logged ${entry.entryType}: ${entry.title}`, 'success');
     return true;
   };
@@ -1017,7 +1141,9 @@ export function PlannerProvider({ children }: { children: React.ReactNode }) {
       notify(d.reason, 'error');
       return false;
     }
+    const snapshot = state;
     setState((prev) => ({ ...prev, risks: prev.risks.map((r) => (r.id === riskId ? { ...r, status } : r)) }));
+    syncBackend(`/risks/${riskId}`, { method: 'PATCH', body: { status } }, snapshot, { label: 'risk update' });
     return true;
   };
 
@@ -1030,11 +1156,13 @@ export function PlannerProvider({ children }: { children: React.ReactNode }) {
       notify(d.reason, 'error');
       return false;
     }
+    const snapshot = state;
     setState((prev) => ({
       ...prev,
       risks: prev.risks.filter((r) => r.id !== riskId),
       auditLogs: appendAudit(prev, currentUser, `${risk.entryType}.deleted`, 'project', risk.projectId, `Deleted ${risk.entryType}: ${risk.title}`),
     }));
+    syncBackend(`/risks/${riskId}`, { method: 'DELETE' }, snapshot, { label: 'risk deletion' });
     notify(`Deleted ${risk.entryType}`, 'success');
     return true;
   };
@@ -1045,6 +1173,7 @@ export function PlannerProvider({ children }: { children: React.ReactNode }) {
       notify(d.reason, 'error');
       return false;
     }
+    const snapshot = state;
     setState((prev) => ({
       ...prev,
       resources: prev.resources.map((r) => {
@@ -1058,6 +1187,7 @@ export function PlannerProvider({ children }: { children: React.ReactNode }) {
       }),
       auditLogs: appendAudit(prev, currentUser, 'resource.updated', 'org', state.organization.id, `Updated capacity profile for ${userId}.`),
     }));
+    syncBackend(`/resources/${userId}`, { method: 'PATCH', body: { weeklyCapacityHours: patch.weeklyCapacityHours, allocatedHours: patch.allocatedHours, skills: patch.skills } }, snapshot, { label: 'resource update' });
     return true;
   };
 
@@ -1071,6 +1201,7 @@ export function PlannerProvider({ children }: { children: React.ReactNode }) {
       notify('Resource profile already exists for this user.', 'warning');
       return false;
     }
+    const snapshot = state;
     const util = weeklyCapacityHours > 0 ? allocatedHours / weeklyCapacityHours : 0;
     const status: ResourceProfile['availabilityStatus'] =
       util > 1 ? 'overallocated' : util >= 0.85 ? 'near_capacity' : 'available';
@@ -1079,6 +1210,7 @@ export function PlannerProvider({ children }: { children: React.ReactNode }) {
       resources: [...prev.resources, { userId, weeklyCapacityHours, allocatedHours, skills, availabilityStatus: status }],
       auditLogs: appendAudit(prev, currentUser, 'resource.added', 'org', state.organization.id, `Added resource profile for ${userId}.`),
     }));
+    syncBackend('/resources', { method: 'POST', body: { userId, weeklyCapacityHours, allocatedHours, skills } }, snapshot, { label: 'resource add' });
     notify('Resource profile added', 'success');
     return true;
   };
@@ -1089,11 +1221,13 @@ export function PlannerProvider({ children }: { children: React.ReactNode }) {
       notify(d.reason, 'error');
       return false;
     }
+    const snapshot = state;
     setState((prev) => ({
       ...prev,
       resources: prev.resources.filter((r) => r.userId !== userId),
       auditLogs: appendAudit(prev, currentUser, 'resource.deleted', 'org', state.organization.id, `Removed resource capacity profile for ${userId}.`),
     }));
+    syncBackend(`/resources/${userId}`, { method: 'DELETE' }, snapshot, { label: 'resource deletion' });
     notify('Resource removed', 'success');
     return true;
   };
@@ -1111,6 +1245,7 @@ export function PlannerProvider({ children }: { children: React.ReactNode }) {
     }
     const currentRole = getAllRoles().find((r) => r.key === roleKey);
     if (!currentRole) return false;
+    const snapshot = state;
     const has = currentRole.permissions.includes(action);
     const nextPerms = has ? currentRole.permissions.filter((a) => a !== action) : [...currentRole.permissions, action];
 
@@ -1127,6 +1262,65 @@ export function PlannerProvider({ children }: { children: React.ReactNode }) {
         `${has ? 'Revoked' : 'Granted'} ${action} on role '${roleKey}'.`,
       ),
     }));
+    syncBackend(`/rbac/roles/${roleKey}/permissions`, { method: 'PATCH', body: { permissions: nextPerms } }, snapshot, { label: 'role permissions' });
+    return true;
+  };
+
+  const applyRolePermissionChanges = (changes: { roleKey: string; action: Action; grant: boolean }[]) => {
+    const d = can('org:create_custom_role', { orgId: state.organization.id });
+    if (!d.allowed) {
+      notify(d.reason, 'error');
+      return false;
+    }
+    if (!changes.length) return true;
+    const snapshot = state;
+    const rolesByKey = new Map(getAllRoles().map((r) => [r.key, new Set(r.permissions)]));
+    const touchedKeys = new Set<string>();
+    for (const c of changes) {
+      const set = rolesByKey.get(c.roleKey);
+      if (!set) continue;
+      if (c.roleKey === 'org_admin' && !c.grant && ['org:manage_users', 'org:create_custom_role', 'org:manage_settings'].includes(c.action)) {
+        continue;
+      }
+      if (c.grant) set.add(c.action);
+      else set.delete(c.action);
+      touchedKeys.add(c.roleKey);
+    }
+    const nextOverrides: Record<string, Action[]> = { ...(state.rolePermissionOverrides ?? {}) };
+    touchedKeys.forEach((key) => {
+      nextOverrides[key] = Array.from(rolesByKey.get(key) ?? []);
+    });
+    setState((prev) => ({
+      ...prev,
+      rolePermissionOverrides: nextOverrides,
+      customRoles: prev.customRoles.map((r) => (touchedKeys.has(r.key) ? { ...r, permissions: nextOverrides[r.key] } : r)),
+      auditLogs: appendAudit(
+        prev,
+        currentUser,
+        'role.permissions.updated',
+        'org',
+        state.organization.id,
+        `Updated permissions for ${touchedKeys.size} role(s) (${changes.length} change(s)).`,
+      ),
+    }));
+    if (isAuthenticated && !demoMode) {
+      Promise.all(
+        Array.from(touchedKeys).map((key) =>
+          apiRequest(`/rbac/roles/${key}/permissions`, {
+            method: 'PATCH',
+            body: { permissions: nextOverrides[key] },
+          }),
+        ),
+      ).then((results) => {
+        const failed = results.find((r) => !r.ok);
+        if (failed) {
+          setState(snapshot);
+          notify(failed.error || 'Failed to save permission matrix — reverted.', 'error');
+          return;
+        }
+        refreshFromBackend();
+      });
+    }
     return true;
   };
 
@@ -1142,26 +1336,27 @@ export function PlannerProvider({ children }: { children: React.ReactNode }) {
       notify('Super Admin must keep the Org Admin role.', 'warning');
       return false;
     }
+    const snapshot = state;
     const prevRole = target.defaultRole;
+    const getsOrgBinding = roleKey === 'org_admin' || roleKey === 'resource_manager';
     setState((prev) => {
       const filteredBindings = prev.roleBindings.filter(
         (rb) => !(rb.userId === userId && rb.scopeType === 'org' && rb.scopeId === prev.organization.id),
       );
-      const nextBindings =
-        roleKey === 'guest'
-          ? filteredBindings
-          : [
-              {
-                id: `rb-${Date.now()}`,
-                userId,
-                roleKey,
-                scopeType: 'org' as ScopeType,
-                scopeId: prev.organization.id,
-                grantedBy: currentUser.id,
-                createdAt: new Date().toISOString(),
-              },
-              ...filteredBindings,
-            ];
+      const nextBindings = getsOrgBinding
+        ? [
+            {
+              id: `rb-${Date.now()}`,
+              userId,
+              roleKey,
+              scopeType: 'org' as ScopeType,
+              scopeId: prev.organization.id,
+              grantedBy: currentUser.id,
+              createdAt: new Date().toISOString(),
+            },
+            ...filteredBindings,
+          ]
+        : filteredBindings;
       return {
         ...prev,
         users: prev.users.map((u) =>
@@ -1178,7 +1373,8 @@ export function PlannerProvider({ children }: { children: React.ReactNode }) {
         ),
       };
     });
-    notify(`Updated ${target.fullName} → ${roleKey.replace('_', ' ')}`, 'success');
+    syncBackend(`/rbac/users/${userId}/role`, { method: 'POST', body: { roleKey } }, snapshot, { label: 'user role update' });
+    notify(`Updated ${target.fullName} → ${roleKey.replace('_', ' ')}${getsOrgBinding ? '' : ' (assign portfolios/projects below)'}`, 'success');
     return true;
   };
 
@@ -1193,9 +1389,11 @@ export function PlannerProvider({ children }: { children: React.ReactNode }) {
       notify('A user with this email already exists.', 'warning');
       return false;
     }
+    const snapshot = state;
     const initials = fullName.trim().split(/\s+/).map((p) => p[0]?.toUpperCase() ?? '').join('').slice(0, 2) || 'NU';
     const id = `user-${Date.now().toString(36)}`;
     const colors = ['bg-indigo-600', 'bg-emerald-600', 'bg-sky-600', 'bg-violet-600', 'bg-amber-600', 'bg-teal-600'];
+    const getsOrgBinding = roleKey === 'org_admin' || roleKey === 'resource_manager';
     const newUser: User = {
       id,
       organizationId: state.organization.id,
@@ -1211,23 +1409,23 @@ export function PlannerProvider({ children }: { children: React.ReactNode }) {
     setState((prev) => ({
       ...prev,
       users: [...prev.users, newUser],
-      roleBindings:
-        roleKey === 'guest'
-          ? prev.roleBindings
-          : [
-              {
-                id: `rb-${Date.now()}`,
-                userId: id,
-                roleKey,
-                scopeType: 'org',
-                scopeId: prev.organization.id,
-                grantedBy: currentUser.id,
-                createdAt: new Date().toISOString(),
-              },
-              ...prev.roleBindings,
-            ],
+      roleBindings: getsOrgBinding
+        ? [
+            {
+              id: `rb-${Date.now()}`,
+              userId: id,
+              roleKey,
+              scopeType: 'org',
+              scopeId: prev.organization.id,
+              grantedBy: currentUser.id,
+              createdAt: new Date().toISOString(),
+            },
+            ...prev.roleBindings,
+          ]
+        : prev.roleBindings,
       auditLogs: appendAudit(prev, currentUser, 'user.created', 'org', prev.organization.id, `Added user ${emailLower} with role '${roleKey}'.`),
     }));
+    syncBackend('/rbac/users', { method: 'POST', body: { fullName: fullName.trim(), email: emailLower, roleKey, department: department || 'General' } }, snapshot, { label: 'user creation' });
     notify(`Added ${fullName} (${roleKey.replace('_', ' ')})`, 'success');
     return true;
   };
@@ -1248,6 +1446,7 @@ export function PlannerProvider({ children }: { children: React.ReactNode }) {
       notify('You cannot delete your own active session user.', 'warning');
       return false;
     }
+    const snapshot = state;
     setState((prev) => ({
       ...prev,
       users: prev.users.filter((u) => u.id !== userId),
@@ -1255,6 +1454,7 @@ export function PlannerProvider({ children }: { children: React.ReactNode }) {
       resources: prev.resources.filter((r) => r.userId !== userId),
       auditLogs: appendAudit(prev, currentUser, 'user.deleted', 'org', prev.organization.id, `Removed user ${target.email}.`),
     }));
+    syncBackend(`/rbac/users/${userId}`, { method: 'DELETE' }, snapshot, { label: 'user deletion' });
     notify(`Removed user ${target.fullName}`, 'success');
     return true;
   };
@@ -1265,11 +1465,13 @@ export function PlannerProvider({ children }: { children: React.ReactNode }) {
       notify(d.reason, 'error');
       return false;
     }
+    const snapshot = state;
     setState((prev) => ({
       ...prev,
       roleBindings: prev.roleBindings.filter((rb) => rb.id !== id),
       auditLogs: appendAudit(prev, currentUser, 'role.binding.removed', 'org', state.organization.id, `Removed role binding ${id}.`),
     }));
+    syncBackend(`/rbac/bindings/${id}`, { method: 'DELETE' }, snapshot, { label: 'binding removal' });
     return true;
   };
 
@@ -1279,6 +1481,7 @@ export function PlannerProvider({ children }: { children: React.ReactNode }) {
       notify(d.reason, 'error');
       return false;
     }
+    const snapshot = state;
     const key = name.toLowerCase().replace(/[^a-z0-9]+/g, '_');
     const role: RoleDefinition = { id: `role-custom-${Date.now()}`, key, name, description, isSystem: false, permissions };
     setState((prev) => ({
@@ -1286,6 +1489,7 @@ export function PlannerProvider({ children }: { children: React.ReactNode }) {
       customRoles: [...prev.customRoles, role],
       auditLogs: appendAudit(prev, currentUser, 'role.custom.created', 'org', state.organization.id, `Created custom role "${name}" with ${permissions.length} actions.`),
     }));
+    syncBackend('/rbac/roles', { method: 'POST', body: { name, description, permissions } }, snapshot, { label: 'custom role' });
     notify(`Created custom role "${name}"`, 'success');
     return true;
   };
@@ -1296,12 +1500,19 @@ export function PlannerProvider({ children }: { children: React.ReactNode }) {
       notify(d.reason, 'error');
       return false;
     }
+    const snapshot = state;
     const binding: RoleBinding = { id: `rb-${Date.now()}`, userId, roleKey, scopeType, scopeId, grantedBy: currentUser.id, createdAt: new Date().toISOString() };
     setState((prev) => ({
       ...prev,
+      users: prev.users.map((u) =>
+        u.id === userId && roleKey !== 'guest' && u.isGuest
+          ? { ...u, isGuest: false, defaultRole: u.defaultRole === 'guest' ? roleKey : u.defaultRole }
+          : u,
+      ),
       roleBindings: [binding, ...prev.roleBindings],
       auditLogs: appendAudit(prev, currentUser, 'role.binding.created', scopeType, scopeId, `Granted ${roleKey} to ${userId} at ${scopeType}:${scopeId}.`),
     }));
+    syncBackend('/rbac/bindings', { method: 'POST', body: { userId, roleKey, scopeType, scopeId } }, snapshot, { label: 'role binding' });
     notify('Role binding added & audited', 'success');
     return true;
   };
@@ -1312,12 +1523,14 @@ export function PlannerProvider({ children }: { children: React.ReactNode }) {
       notify(d.reason, 'error');
       return false;
     }
+    const snapshot = state;
     const ov: PolicyOverride = { ...input, id: `ov-${Date.now()}`, createdBy: currentUser.id, createdAt: new Date().toISOString() };
     setState((prev) => ({
       ...prev,
       policyOverrides: [ov, ...prev.policyOverrides],
       auditLogs: appendAudit(prev, currentUser, 'policy.override.created', input.scopeType, input.scopeId, `Added explicit ${input.effect.toUpperCase()} for ${input.action} on ${input.userId}.`),
     }));
+    syncBackend('/rbac/overrides', { method: 'POST', body: input }, snapshot, { label: 'policy override' });
     notify(`Explicit ${input.effect.toUpperCase()} override created`, 'success');
     return true;
   };
@@ -1328,11 +1541,13 @@ export function PlannerProvider({ children }: { children: React.ReactNode }) {
       notify(d.reason, 'error');
       return false;
     }
+    const snapshot = state;
     setState((prev) => ({
       ...prev,
       policyOverrides: prev.policyOverrides.filter((o) => o.id !== id),
       auditLogs: appendAudit(prev, currentUser, 'policy.override.removed', 'org', state.organization.id, `Removed policy override ${id}.`),
     }));
+    syncBackend(`/rbac/overrides/${id}`, { method: 'DELETE' }, snapshot, { label: 'override removal' });
     return true;
   };
 
@@ -1343,12 +1558,14 @@ export function PlannerProvider({ children }: { children: React.ReactNode }) {
       notify(d.reason, 'error');
       return false;
     }
+    const snapshot = state;
     const gs: GuestShare = { ...input, id: `gs-${Date.now()}`, sharedBy: currentUser.id, createdAt: new Date().toISOString() };
     setState((prev) => ({
       ...prev,
       guestShares: [gs, ...prev.guestShares],
       auditLogs: appendAudit(prev, currentUser, 'guest.share.created', input.scopeType, input.scopeId, `Shared ${input.scopeType} ${input.scopeId} with guest ${input.guestUserId}.`),
     }));
+    syncBackend('/rbac/guest-shares', { method: 'POST', body: input }, snapshot, { label: 'guest share' });
     notify('Guest share granted & logged', 'success');
     return true;
   };
@@ -1359,11 +1576,13 @@ export function PlannerProvider({ children }: { children: React.ReactNode }) {
       notify(d.reason, 'error');
       return false;
     }
+    const snapshot = state;
     setState((prev) => ({
       ...prev,
       guestShares: prev.guestShares.filter((g) => g.id !== id),
       auditLogs: appendAudit(prev, currentUser, 'guest.share.revoked', 'org', state.organization.id, `Revoked guest share ${id}.`),
     }));
+    syncBackend(`/rbac/guest-shares/${id}`, { method: 'DELETE' }, snapshot, { label: 'guest share removal' });
     return true;
   };
 
@@ -1373,8 +1592,10 @@ export function PlannerProvider({ children }: { children: React.ReactNode }) {
       notify(d.reason, 'error');
       return false;
     }
+    const snapshot = state;
     const wh: WebhookConfig = { id: `wh-${Date.now()}`, name, targetUrl, events, isActive: true, createdAt: new Date().toISOString() };
     setState((prev) => ({ ...prev, webhooks: [...prev.webhooks, wh] }));
+    syncBackend('/webhooks', { method: 'POST', body: { name, targetUrl, events } }, snapshot, { label: 'webhook' });
     notify(`Webhook "${name}" registered`, 'success');
     return true;
   };
@@ -1385,11 +1606,14 @@ export function PlannerProvider({ children }: { children: React.ReactNode }) {
       notify(d.reason, 'error');
       return false;
     }
+    const snapshot = state;
+    const nextVal = !state.organization.ssoEnforced;
     setState((prev) => ({
       ...prev,
-      organization: { ...prev.organization, ssoEnforced: !prev.organization.ssoEnforced },
-      auditLogs: appendAudit(prev, currentUser, 'org.sso.toggled', 'org', state.organization.id, `Toggled SSO enforcement to ${!prev.organization.ssoEnforced}.`),
+      organization: { ...prev.organization, ssoEnforced: nextVal },
+      auditLogs: appendAudit(prev, currentUser, 'org.sso.toggled', 'org', state.organization.id, `Toggled SSO enforcement to ${nextVal}.`),
     }));
+    syncBackend('/org/settings', { method: 'PATCH', body: { ssoEnforced: nextVal } }, snapshot, { label: 'SSO setting' });
     return true;
   };
 
@@ -1443,6 +1667,7 @@ export function PlannerProvider({ children }: { children: React.ReactNode }) {
         deleteResource,
         getAllRoles,
         toggleRolePermission,
+        applyRolePermissionChanges,
         createCustomRole,
         setUserRole,
         addUser,

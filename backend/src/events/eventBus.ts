@@ -55,7 +55,7 @@ class DomainEventBus extends EventEmitter {
     aggregateType: string,
     aggregateId: string,
     payload: Record<string, unknown>,
-    opts?: { projectId?: string; adminOnly?: boolean },
+    opts?: { projectId?: string; adminOnly?: boolean; targetUserId?: string },
   ): OutboxEvent {
     const evt: OutboxEvent = {
       id: crypto.randomUUID(),
@@ -77,7 +77,9 @@ class DomainEventBus extends EventEmitter {
 
     for (const [, client] of this.clients) {
       if (client.orgId !== organizationId) continue;
-      if (isAdminOnly && !client.canReadOrgEvents) continue;
+      if (isAdminOnly && !client.canReadOrgEvents && (!opts?.targetUserId || client.userId !== opts.targetUserId)) {
+        continue;
+      }
       if (eventProjectId && !client.canReadOrgEvents && !client.allowedProjectIds.has(eventProjectId)) {
         continue;
       }
