@@ -40,19 +40,14 @@ fi
 
 echo "==> 3. Checking backend/.env..."
 if [ ! -f "${APP_DIR}/backend/.env" ]; then
-  cat > "${APP_DIR}/backend/.env" <<ENV
-PORT=4020
-NODE_ENV=production
-DB_DRIVER=memory
-FRONTEND_URL=https://${DOMAIN}
-CORS_ORIGIN=https://${DOMAIN},https://${WWW_DOMAIN}
-GOOGLE_CLIENT_ID=${GOOGLE_CLIENT_ID}
-GOOGLE_CLIENT_SECRET=
-GOOGLE_REDIRECT_URI=https://${DOMAIN}/api/v1/auth/google/callback
-SESSION_COOKIE_NAME=agbtech_session
-SESSION_TTL_DAYS=7
-ENV
-  echo "Created ${APP_DIR}/backend/.env (DB_DRIVER=memory for immediate launch; set DB_DRIVER=postgres & GOOGLE_CLIENT_SECRET when ready)."
+  echo "ERROR: ${APP_DIR}/backend/.env is missing. Refusing to create a production config defaulting to DB_DRIVER=memory." >&2
+  echo "Create backend/.env with DB_DRIVER=postgres, DATABASE_URL (planner_runtime), MIGRATION_DATABASE_URL (planner_owner), JWT_SECRET, WEBHOOK_SIGNING_SECRET, TOKEN_ENCRYPTION_KEY, GITHUB_WEBHOOK_SECRET, and GOOGLE_CLIENT_ID." >&2
+  exit 1
+fi
+
+if ! grep -q '^DB_DRIVER=postgres$' "${APP_DIR}/backend/.env"; then
+  echo "ERROR: Production deploy requires DB_DRIVER=postgres in ${APP_DIR}/backend/.env (DB_DRIVER=memory is forbidden in production)." >&2
+  exit 1
 fi
 
 echo "==> 4. Building & starting Backend API (PM2 :4020)..."

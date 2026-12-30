@@ -1,0 +1,39 @@
+services:
+  postgres-staging:
+    image: postgres:16-alpine
+    container_name: agbtech-planner-pg-staging
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: agbtech_planner_staging
+      POSTGRES_USER: planner_owner
+      POSTGRES_PASSWORD: ${STAGING_POSTGRES_PASSWORD:?required}
+      PLANNER_RUNTIME_PASSWORD: ${STAGING_RUNTIME_PASSWORD:?required}
+    volumes:
+      - pgdata_staging:/var/lib/postgresql/data
+      - ./infra/postgres/init-runtime-role.sh:/docker-entrypoint-initdb.d/01-init-runtime-role.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U planner_owner -d agbtech_planner_staging"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  backend-staging:
+    build:
+      context: ./backend
+    container_name: agbtech-planner-api-staging
+    restart: unless-stopped
+    environment:
+      PORT: 4021
+      NODE_ENV: production
+      DB_DRIVER: postgres
+      DATABASE_URL: postgresql://planner_runtime:${STAGING_RUNTIME_PASSWORD:?required}@postgres-staging:5432/agbtech_planner_staging
+      CORS_ORIGIN: ${STAGING_FRONTEND_URL:-https://staging.planner.agbtechnologies.com}
+      FRONTEND_URL: ${STAGING_FRONTEND_URL:-https://staging.planner.agbtechnologies.com}
+    ports:
+      - "4021:4021"
+    depends_on:
+      postgres-staging:
+        condition: service_healthy
+
+volumes:
+  pgdata_staging:
