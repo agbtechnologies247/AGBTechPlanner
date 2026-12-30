@@ -155,6 +155,18 @@ export function revokeAllUserSessions(userId: string): number {
   return count;
 }
 
+export function exportSessions(): UserSession[] {
+  return Array.from(sessionsByHash.values()).map((s) => ({ ...s }));
+}
+
+export function hydrateSessions(list: UserSession[]): void {
+  const now = Date.now();
+  for (const s of list) {
+    if (!s?.tokenHash || s.expiresAt <= now) continue;
+    sessionsByHash.set(s.tokenHash, { ...s });
+  }
+}
+
 /**
  * Minimal RFC 6265 cookie parser (zero external dependency).
  */

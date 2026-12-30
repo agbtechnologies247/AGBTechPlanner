@@ -2,6 +2,7 @@
 
 import React, { useState } from 'react';
 import { Lock, Plus, Trash2, Users, X } from 'lucide-react';
+import { ConfirmDialog } from './ConfirmDialog';
 import { usePlanner } from '@/lib/store';
 
 export function ResourcesView() {
@@ -14,7 +15,8 @@ export function ResourcesView() {
   const [newUserId, setNewUserId] = useState('');
   const [newCap, setNewCap] = useState('40');
   const [newAlloc, setNewAlloc] = useState('0');
-  const [newSkills, setNewSkills] = useState('Delivery');
+  const [newSkills, setNewSkills] = useState('');
+  const [deleteTarget, setDeleteTarget] = useState<{ userId: string; name: string } | null>(null);
 
   if (!canRead) {
     return (
@@ -83,11 +85,9 @@ export function ResourcesView() {
                   </span>
                   {canEdit && (
                     <button
-                      onClick={() => {
-                        if (window.confirm(`Remove resource capacity profile for ${user.fullName}?`)) {
-                          deleteResource(res.userId);
-                        }
-                      }}
+                      type="button"
+                      aria-label={`Remove resource profile for ${user.fullName}`}
+                      onClick={() => setDeleteTarget({ userId: res.userId, name: user.fullName })}
                       title="Delete resource profile"
                       className="p-1 rounded hover:bg-rose-500/10 text-[var(--text-muted)] hover:text-rose-500"
                     >
@@ -193,6 +193,18 @@ export function ResourcesView() {
           </form>
         </div>
       )}
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        destructive
+        title="Remove resource profile?"
+        description={<>Remove weekly capacity tracking for <strong>{deleteTarget?.name}</strong>? Their user account will remain active.</>}
+        confirmLabel="Remove"
+        onCancel={() => setDeleteTarget(null)}
+        onConfirm={() => {
+          if (deleteTarget) deleteResource(deleteTarget.userId);
+          setDeleteTarget(null);
+        }}
+      />
     </div>
   );
 }

@@ -10,6 +10,7 @@ const ERROR_MESSAGES: Record<string, string> = {
   cancelled: 'Google sign-in was cancelled. You can try again whenever you are ready.',
   invalid_state: 'Your sign-in session expired. Please try again.',
   domain_restricted: 'This email domain is not authorized for this workspace.',
+  signup_restricted: 'Sign-up is restricted to invited accounts or approved corporate domains.',
   verification_failed: 'We could not verify your Google identity. Please try again.',
   google_not_configured: 'Google Sign-In is not configured on the backend yet.',
   oauth_error: 'Google returned an unexpected sign-in error. Please try again.',

@@ -16,12 +16,32 @@ export type DomainEventType =
   | 'rbac.changed'
   | 'audit.logged';
 
+interface SseClient {
+  res: Response;
+  orgId: string;
+  userId: string;
+  canReadOrgEvents: boolean;
+  allowedProjectIds: Set<string>;
+}
+
 class DomainEventBus extends EventEmitter {
-  private clients = new Map<string, { res: Response; orgId: string; userId: string }>();
+  private clients = new Map<string, SseClient>();
   public outbox: OutboxEvent[] = [];
 
-  registerClient(clientId: string, orgId: string, userId: string, res: Response): void {
-    this.clients.set(clientId, { res, orgId, userId });
+  registerClient(
+    clientId: string,
+    orgId: string,
+    userId: string,
+    res: Response,
+    scope: { canReadOrgEvents: boolean; allowedProjectIds: Set<string> },
+  ): void {
+    this.clients.set(clientId, {
+      res,
+      orgId,
+      userId,
+      canReadOrgEvents: scope.canReadOrgEvents,
+      allowedProjectIds: scope.allowedProjectIds,
+    });
     res.write(`event: connected\ndata: ${JSON.stringify({ clientId, ts: new Date().toISOString() })}\n\n`);
   }
 
@@ -35,6 +55,7 @@ class DomainEventBus extends EventEmitter {
     aggregateType: string,
     aggregateId: string,
     payload: Record<string, unknown>,
+    opts?: { projectId?: string; adminOnly?: boolean },
   ): OutboxEvent {
     const evt: OutboxEvent = {
       id: crypto.randomUUID(),
@@ -47,19 +68,23 @@ class DomainEventBus extends EventEmitter {
       createdAt: new Date().toISOString(),
     };
 
-    // Transactional outbox record (in Postgres mode, inserted inside same TX as state change)
     this.outbox.unshift(evt);
     if (this.outbox.length > 500) this.outbox.pop();
 
-    // Broadcast to connected tenant SSE clients
     const frame = `event: ${eventType}\ndata: ${JSON.stringify(evt)}\n\n`;
+    const eventProjectId = opts?.projectId;
+    const isAdminOnly = Boolean(opts?.adminOnly || eventType === 'rbac.changed' || eventType === 'audit.logged');
+
     for (const [, client] of this.clients) {
-      if (client.orgId === organizationId) {
-        try {
-          client.res.write(frame);
-        } catch {
-          // Ignore broken pipe; cleanup happens on 'close'
-        }
+      if (client.orgId !== organizationId) continue;
+      if (isAdminOnly && !client.canReadOrgEvents) continue;
+      if (eventProjectId && !client.canReadOrgEvents && !client.allowedProjectIds.has(eventProjectId)) {
+        continue;
+      }
+      try {
+        client.res.write(frame);
+      } catch {
+        // Ignore broken pipe; cleanup happens on 'close'
       }
     }
 

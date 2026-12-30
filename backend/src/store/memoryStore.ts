@@ -18,6 +18,9 @@ import type {
   Task,
   User,
   WebhookConfig,
+  IntegrationConfig,
+  ExternalLink,
+  SyncCursor,
 } from '../types.js';
 import {
   SEED_AUDIT_LOGS,
@@ -60,6 +63,10 @@ class MemoryStore {
   public subscription: Subscription = clone(SEED_SUBSCRIPTION);
   public webhooks: WebhookConfig[] = clone(SEED_WEBHOOKS);
   public auditLogs: AuditLogEntry[] = clone(SEED_AUDIT_LOGS);
+  public integrations: IntegrationConfig[] = [];
+  public externalLinks: ExternalLink[] = [];
+  public syncCursors: SyncCursor[] = [];
+  public webhookDeliveries = new Set<string>();
 
   getAllRoles(): RoleDefinition[] {
     return [...SYSTEM_ROLES, ...this.customRoles].map((r) => {
@@ -131,6 +138,61 @@ class MemoryStore {
     };
     this.auditLogs.unshift(entry);
     return entry;
+  }
+
+  exportSnapshot() {
+    return {
+      organization: this.organization,
+      users: this.users,
+      portfolios: this.portfolios,
+      projects: this.projects,
+      milestones: this.milestones,
+      boards: this.boards,
+      tasks: this.tasks,
+      customRoles: this.customRoles,
+      rolePermissionOverrides: Array.from(this.rolePermissionOverrides.entries()),
+      roleBindings: this.roleBindings,
+      policyOverrides: this.policyOverrides,
+      guestShares: this.guestShares,
+      risks: this.risks,
+      resources: this.resources,
+      subscription: this.subscription,
+      webhooks: this.webhooks,
+      auditLogs: this.auditLogs,
+      integrations: this.integrations,
+      externalLinks: this.externalLinks,
+      syncCursors: this.syncCursors,
+      webhookDeliveries: Array.from(this.webhookDeliveries.values()),
+    };
+  }
+
+  hydrateSnapshot(data: ReturnType<MemoryStore['exportSnapshot']>): void {
+    if (!data || typeof data !== 'object') return;
+    if (data.organization) this.organization = clone(data.organization);
+    if (Array.isArray(data.users)) this.users = clone(data.users);
+    if (Array.isArray(data.portfolios)) this.portfolios = clone(data.portfolios);
+    if (Array.isArray(data.projects)) this.projects = clone(data.projects);
+    if (Array.isArray(data.milestones)) this.milestones = clone(data.milestones);
+    if (Array.isArray(data.boards)) this.boards = clone(data.boards);
+    if (Array.isArray(data.tasks)) this.tasks = clone(data.tasks);
+    if (Array.isArray(data.customRoles)) this.customRoles = clone(data.customRoles);
+    if (Array.isArray(data.rolePermissionOverrides)) {
+      this.rolePermissionOverrides = new Map(data.rolePermissionOverrides);
+    }
+    if (Array.isArray(data.roleBindings)) this.roleBindings = clone(data.roleBindings);
+    if (Array.isArray(data.policyOverrides)) this.policyOverrides = clone(data.policyOverrides);
+    if (Array.isArray(data.guestShares)) this.guestShares = clone(data.guestShares);
+    if (Array.isArray(data.risks)) this.risks = clone(data.risks);
+    if (Array.isArray(data.resources)) this.resources = clone(data.resources);
+    if (data.subscription) this.subscription = clone(data.subscription);
+    if (Array.isArray(data.webhooks)) this.webhooks = clone(data.webhooks);
+    if (Array.isArray(data.auditLogs)) this.auditLogs = clone(data.auditLogs);
+    if (Array.isArray(data.integrations)) this.integrations = clone(data.integrations);
+    if (Array.isArray(data.externalLinks)) this.externalLinks = clone(data.externalLinks);
+    if (Array.isArray(data.syncCursors)) this.syncCursors = clone(data.syncCursors);
+    if (Array.isArray(data.webhookDeliveries)) {
+      this.webhookDeliveries = new Set(data.webhookDeliveries);
+    }
   }
 }
 

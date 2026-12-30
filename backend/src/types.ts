@@ -135,6 +135,7 @@ export interface Portfolio {
   managerId: string;
   budgetInr: number;
   status: 'active' | 'archived';
+  deletedAt?: string | null;
 }
 
 export interface Milestone {
@@ -168,6 +169,7 @@ export interface Project {
   gateApprovedBy?: string | null;
   gateApprovedAt?: string | null;
   version: number;
+  deletedAt?: string | null;
 }
 
 export interface BoardColumn {
@@ -217,6 +219,13 @@ export interface Comment {
   createdAt: string;
 }
 
+export interface ActivityItem {
+  id: string;
+  actorId: string;
+  message: string;
+  createdAt: string;
+}
+
 export interface Task {
   id: string;
   organizationId: string;
@@ -240,12 +249,17 @@ export interface Task {
   blockedByIds: string[];
   attachments: Attachment[];
   comments: Comment[];
+  activity?: ActivityItem[];
   reviewStatus: 'none' | 'pending' | 'approved' | 'rejected';
   reviewedBy?: string | null;
   reviewedAt?: string | null;
   version: number;
   createdAt: string;
   updatedAt: string;
+  deletedAt?: string | null;
+  isPrivateExternal?: boolean;
+  externalUrl?: string | null;
+  externalType?: 'draft_issue' | 'issue' | 'pull_request' | null;
 }
 
 export interface RiskDecision {
@@ -262,6 +276,7 @@ export interface RiskDecision {
   mitigation: string;
   rollsUpToPortfolio: boolean;
   createdAt: string;
+  deletedAt?: string | null;
 }
 
 export interface ResourceProfile {
@@ -317,4 +332,58 @@ export interface OutboxEvent {
   payload: Record<string, unknown>;
   status: 'pending' | 'published' | 'failed';
   createdAt: string;
+}
+
+export interface IntegrationConfig {
+  id: string;
+  organizationId: string;
+  provider: 'github';
+  accountType: 'organization' | 'personal';
+  accountLogin: string;
+  projectNodeId?: string | null;
+  projectNumber?: number | null;
+  projectTitle?: string | null;
+  targetProjectId?: string | null;
+  targetBoardId?: string | null;
+  syncMode: 'one_way_readonly' | 'two_way';
+  tokenCiphertext: string;
+  webhookSecretHash?: string | null;
+  statusColumnMap: Record<string, string>;
+  loginUserMap: Record<string, string>;
+  status: 'active' | 'paused' | 'error' | 'disconnected';
+  lastSyncedAt?: string | null;
+  lastError?: string | null;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ExternalLink {
+  id: string;
+  organizationId: string;
+  integrationId: string;
+  externalType: 'project' | 'draft_issue' | 'issue' | 'pull_request' | 'project_item';
+  externalNodeId: string;
+  externalUrl?: string | null;
+  repoFullName?: string | null;
+  repoIsPrivate: boolean;
+  internalType: 'project' | 'task';
+  internalId: string;
+  isArchived: boolean;
+  isDeleted: boolean;
+  remoteUpdatedAt?: string | null;
+  lastHash?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SyncCursor {
+  id: string;
+  organizationId: string;
+  integrationId: string;
+  streamKey: string;
+  cursorValue?: string | null;
+  lastPolledAt?: string | null;
+  rateRemaining?: number | null;
+  rateResetAt?: string | null;
 }
