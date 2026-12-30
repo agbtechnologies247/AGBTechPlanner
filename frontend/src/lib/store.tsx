@@ -70,6 +70,7 @@ interface PlannerContextValue {
   getProjectCompletion: (projectId: string) => number;
   switchUser: (userId: string) => void;
   resetDemoData: () => void;
+  refreshFromBackend: () => Promise<void>;
   // Project actions
   createProject: (input: {
     portfolioId: string;
@@ -1416,6 +1417,7 @@ export function PlannerProvider({ children }: { children: React.ReactNode }) {
         getProjectCompletion,
         switchUser,
         resetDemoData,
+        refreshFromBackend,
         createProject,
         updateProjectStatus,
         moveProjectStage,

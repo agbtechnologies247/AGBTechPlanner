@@ -3,6 +3,7 @@
 import React, { useState } from 'react';
 import { CreditCard, KeyRound, Lock, ShieldCheck, Webhook } from 'lucide-react';
 import { usePlanner } from '@/lib/store';
+import { GithubIntegrationCard } from './GithubIntegrationCard';
 
 export function SettingsBillingView() {
   const { state, can, toggleSso, addWebhook } = usePlanner();
@@ -130,6 +131,9 @@ export function SettingsBillingView() {
           )}
         </div>
       </div>
+
+      {/* GitHub Projects v2 Integration (Read-Only One-Way Sync) */}
+      <GithubIntegrationCard />
     </div>
   );
 }

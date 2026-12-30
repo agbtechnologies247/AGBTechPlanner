@@ -10,6 +10,8 @@ import { ALL_ACTIONS, ROLE_POLICY_JSON_SCHEMA } from '../rbac/permissions.js';
 import { evaluatePermission, type ScopeChain } from '../rbac/policyEngine.js';
 import { memoryStore } from '../store/memoryStore.js';
 import type { Action, ScopeType, User } from '../types.js';
+import { canViewExternalPrivacy } from '../integrations/access.js';
+import { githubRouter } from './githubRoutes.js';
 import { phase2Router } from './phase2Routes.js';
 
 export const apiRouter = Router();
@@ -152,6 +154,8 @@ apiRouter.get('/workspace', (req: AuthenticatedRequest, res) => {
 
   const visibleTasks = memoryStore.tasks
     .filter((t) => {
+      if (t.deletedAt) return false;
+      if (!canViewExternalPrivacy(user, t)) return false;
       if (user.isGuest) {
         return checkPerm(user, 'task:read', 'task', t.id, memoryStore.getScopeChainForTask(t.id)).allowed;
       }
@@ -331,6 +335,7 @@ apiRouter.get('/tasks', (req: AuthenticatedRequest, res) => {
     if (assigneeId !== 'all' && t.assigneeId !== assigneeId) return false;
     if (label !== 'all' && !t.labels.includes(label)) return false;
     if (q && !`${t.taskKey} ${t.title} ${t.description} ${t.labels.join(' ')}`.toLowerCase().includes(q)) return false;
+    if (!canViewExternalPrivacy(user, t)) return false;
     return checkPerm(user, 'task:read', 'task', t.id, memoryStore.getScopeChainForTask(t.id)).allowed;
   });
 
@@ -741,6 +746,9 @@ apiRouter.post('/rbac/guest-shares', (req: AuthenticatedRequest, res) => {
   eventBus.publish(user.organizationId, 'rbac.changed', 'guest_share', share.id, { share });
   res.status(201).json(share);
 });
+
+// Mount GitHub Projects (v2) integration routes (authenticated + org:manage_settings)
+apiRouter.use('/integrations', githubRouter);
 
 // Mount extended Phase 2 CRUD, summary rollups, export & settings routes
 apiRouter.use(phase2Router);

@@ -6,6 +6,7 @@ import { initialRank } from '../lexorank.js';
 import type { AuthenticatedRequest } from '../middleware/auth.js';
 import { ALL_ACTIONS } from '../rbac/permissions.js';
 import { evaluatePermission, type ScopeChain } from '../rbac/policyEngine.js';
+import { canViewExternalPrivacy } from '../integrations/access.js';
 import { memoryStore } from '../store/memoryStore.js';
 import type { Action, HealthStatus, ProjectStatus, ScopeType, User } from '../types.js';
 
@@ -81,6 +82,7 @@ phase2Router.get('/dashboard/summary', (req: AuthenticatedRequest, res) => {
     (t) =>
       !t.deletedAt &&
       visibleProjectIds.has(t.projectId) &&
+      canViewExternalPrivacy(user, t) &&
       (!user.isGuest || checkPerm(user, 'task:read', 'task', t.id, memoryStore.getScopeChainForTask(t.id)).allowed),
   );
 
@@ -155,7 +157,7 @@ phase2Router.get('/export/csv', (req: AuthenticatedRequest, res) => {
 
   const headers = ['Code', 'Name', 'Status', 'Health', 'Priority', 'Stage', 'Start', 'Target', 'Budget_INR', 'Actual_INR', 'Pct_Complete', 'Tags'];
   const rows = projects.map((p) => {
-    const pTasks = memoryStore.tasks.filter((t) => !t.deletedAt && t.projectId === p.id);
+    const pTasks = memoryStore.tasks.filter((t) => !t.deletedAt && t.projectId === p.id && canViewExternalPrivacy(user, t));
     const pct = pTasks.length
       ? Math.round((pTasks.filter((t) => doneColIds.has(t.columnId)).length / pTasks.length) * 100)
       : 0;
@@ -178,7 +180,7 @@ phase2Router.get('/export/json', (req: AuthenticatedRequest, res) => {
     (p) => !p.deletedAt && checkPerm(user, 'project:read', 'project', p.id, { orgId, portfolioId: p.portfolioId, projectId: p.id }).allowed,
   );
   const pIds = new Set(projects.map((p) => p.id));
-  const tasks = memoryStore.tasks.filter((t) => !t.deletedAt && pIds.has(t.projectId));
+  const tasks = memoryStore.tasks.filter((t) => !t.deletedAt && pIds.has(t.projectId) && canViewExternalPrivacy(user, t));
 
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
   res.setHeader('Content-Disposition', 'attachment; filename="agbtech-portfolio.json"');

@@ -28,6 +28,7 @@ export async function apiRequest<T = unknown>(
   options: {
     method?: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE';
     body?: unknown;
+    headers?: Record<string, string>;
     idempotencyKey?: string;
     isWrite?: boolean;
   } = {},
@@ -38,7 +39,7 @@ export async function apiRequest<T = unknown>(
   if (isWrite) emitSyncState('syncing');
 
   try {
-    const headers: Record<string, string> = {};
+    const headers: Record<string, string> = { ...(options.headers ?? {}) };
     if (options.body !== undefined) headers['Content-Type'] = 'application/json';
     if (options.idempotencyKey) headers['Idempotency-Key'] = options.idempotencyKey;
 
