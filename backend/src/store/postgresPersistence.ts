@@ -247,7 +247,10 @@ async function mirrorNormalizedTables(client: PoolClient, orgUuid: string): Prom
          (id, organization_id, project_id, board_id, column_id, task_key, title, description, assignee_id, reporter_id, priority, start_date, due_date, labels, estimate_hours, logged_hours, position_rank, review_status, reviewed_by, reviewed_at, version, deleted_at, updated_at)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,now())
        ON CONFLICT (id) DO UPDATE SET
+         project_id = EXCLUDED.project_id,
+         board_id = EXCLUDED.board_id,
          column_id = EXCLUDED.column_id,
+         task_key = EXCLUDED.task_key,
          title = EXCLUDED.title,
          description = EXCLUDED.description,
          assignee_id = EXCLUDED.assignee_id,
