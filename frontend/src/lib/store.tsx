@@ -1,7 +1,16 @@
 'use client';
 
 import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
-import { checkBackendHealth, fetchAuthSession } from './apiClient';
+import { useQueryClient } from '@tanstack/react-query';
+import {
+  API_BASE,
+  apiRequest,
+  checkBackendHealth,
+  fetchAuthSession,
+  subscribeSyncState,
+  syncMoveTask,
+  type SyncState,
+} from './apiClient';
 import { simpleHash } from './format';
 import { initialRank, rankBetween } from './lexorank';
 import { evaluatePermission, SYSTEM_ROLES, type PolicyDecision, type ScopeChain } from './rbac';
@@ -39,6 +48,8 @@ interface PlannerContextValue {
   state: PlannerState;
   currentUser: User;
   backendOnline: boolean;
+  syncState: SyncState;
+  syncDetail: string | null;
   authChecked: boolean;
   isAuthenticated: boolean;
   demoMode: boolean;
@@ -152,14 +163,90 @@ function appendAudit(
 }
 
 export function PlannerProvider({ children }: { children: React.ReactNode }) {
+  const queryClient = useQueryClient();
   const [state, setState] = useState<PlannerState>(INITIAL_STATE);
   const [hydrated, setHydrated] = useState(false);
   const [darkMode, setDarkMode] = useState(false);
   const [backendOnline, setBackendOnline] = useState(false);
+  const [syncState, setSyncState] = useState<SyncState>('idle');
+  const [syncDetail, setSyncDetail] = useState<string | null>(null);
   const [authChecked, setAuthChecked] = useState(false);
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [demoMode, setDemoMode] = useState(process.env.NEXT_PUBLIC_DEMO_MODE === 'true');
   const [toast, setToast] = useState<ToastMessage | null>(null);
+
+  useEffect(() => subscribeSyncState((s, d) => {
+    setSyncState(s);
+    setSyncDetail(d ?? null);
+  }), []);
+
+  // Load workspace from backend API (source of truth) when authenticated or in demo mode
+  const refreshFromBackend = async () => {
+    const res = await apiRequest<Partial<PlannerState> & { currentUser?: User; roles?: RoleDefinition[] }>('/workspace', {
+      isWrite: false,
+    });
+    if (!res.ok || !res.data) return;
+    const ws = res.data;
+    setBackendOnline(true);
+    setSyncState('synced');
+    setState((prev) => ({
+      ...prev,
+      organization: ws.organization ?? prev.organization,
+      currentUserId: ws.currentUser?.id ?? prev.currentUserId,
+      users: (ws.users ?? prev.users).map((u) => ({
+        ...u,
+        avatarColor: u.avatarColor || 'bg-indigo-600',
+      })),
+      portfolios: ws.portfolios ?? prev.portfolios,
+      projects: ws.projects ?? prev.projects,
+      milestones: ws.milestones ?? prev.milestones,
+      boards: ws.boards ?? prev.boards,
+      tasks: (ws.tasks ?? prev.tasks).map((t) => ({
+        ...t,
+        activity: t.activity ?? [],
+      })),
+      risks: ws.risks ?? prev.risks,
+      resources: ws.resources ?? prev.resources,
+      roleBindings: ws.roleBindings ?? prev.roleBindings,
+      policyOverrides: ws.policyOverrides ?? prev.policyOverrides,
+      guestShares: ws.guestShares ?? prev.guestShares,
+      auditLogs: ws.auditLogs ?? prev.auditLogs,
+      subscription: ws.subscription ?? prev.subscription,
+      webhooks: ws.webhooks ?? prev.webhooks,
+    }));
+    queryClient.setQueryData(['workspace'], ws);
+  };
+
+  // Connect live SSE stream for cross-browser real-time updates
+  useEffect(() => {
+    if (!isAuthenticated || typeof EventSource === 'undefined') return;
+    const es = new EventSource(`${API_BASE}/events/stream`, { withCredentials: true });
+    const onDomainEvent = () => {
+      refreshFromBackend();
+      queryClient.invalidateQueries({ queryKey: ['dashboard-summary'] });
+    };
+    const events = [
+      'card.moved',
+      'wip.exceeded',
+      'portfolio.health_changed',
+      'task.created',
+      'task.updated',
+      'task.reviewed',
+      'project.created',
+      'project.gate_approved',
+      'risk.created',
+      'rbac.changed',
+    ];
+    events.forEach((ev) => es.addEventListener(ev, onDomainEvent));
+    es.onerror = () => {
+      setSyncState('offline');
+    };
+    return () => {
+      events.forEach((ev) => es.removeEventListener(ev, onDomainEvent));
+      es.close();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isAuthenticated, queryClient]);
 
   useEffect(() => {
     try {
@@ -249,18 +336,22 @@ export function PlannerProvider({ children }: { children: React.ReactNode }) {
               : prev.roleBindings,
           };
         });
+        // Fetch live backend workspace truth (overwrites sample state)
+        refreshFromBackend();
       })
       .finally(() => setAuthChecked(true));
   }, []);
 
   useEffect(() => {
     if (!hydrated) return;
+    // In authenticated live mode, backend is source of truth — keep localStorage for theme/prefs only!
+    if (isAuthenticated && !demoMode) return;
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
     } catch {
       // ignore storage quota errors
     }
-  }, [state, hydrated]);
+  }, [state, hydrated, isAuthenticated, demoMode]);
 
   useEffect(() => {
     if (!toast) return;
@@ -746,6 +837,7 @@ export function PlannerProvider({ children }: { children: React.ReactNode }) {
       notify(d.reason, 'error');
       return false;
     }
+    const snapshot = state;
     const newRank = rankBetween(prevRank, nextRank);
     const countAfter = state.tasks.filter((t) => t.columnId === targetColumnId && t.id !== taskId).length + 1;
     const wipBreach = targetCol.wipLimit !== null && countAfter > targetCol.wipLimit;
@@ -769,6 +861,22 @@ export function PlannerProvider({ children }: { children: React.ReactNode }) {
           : t,
       ),
     }));
+
+    // Real backend write with optimistic rollback on failure
+    if (isAuthenticated && !demoMode) {
+      syncMoveTask({
+        taskId,
+        targetColumnId,
+        prevRank,
+        nextRank,
+        expectedVersion: task.version,
+      }).then((res) => {
+        if (!res.ok) {
+          setState(snapshot);
+          notify(res.error || 'Failed to sync card move — reverted.', 'error');
+        }
+      });
+    }
 
     if (wipBreach) {
       notify(`WIP limit exceeded in ${targetCol.name} (${countAfter}/${targetCol.wipLimit}) — event emitted`, 'warning');
@@ -1290,6 +1398,8 @@ export function PlannerProvider({ children }: { children: React.ReactNode }) {
         state,
         currentUser,
         backendOnline,
+        syncState,
+        syncDetail,
         authChecked,
         isAuthenticated,
         demoMode,

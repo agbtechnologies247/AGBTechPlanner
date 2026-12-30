@@ -1,5 +1,72 @@
 const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:4000/api/v1';
 
+export type SyncState = 'idle' | 'syncing' | 'synced' | 'error' | 'offline';
+
+export interface ApiResult<T = unknown> {
+  ok: boolean;
+  status: number;
+  data?: T;
+  error?: string;
+}
+
+type SyncListener = (state: SyncState, detail?: string) => void;
+const syncListeners = new Set<SyncListener>();
+
+export function subscribeSyncState(listener: SyncListener): () => void {
+  syncListeners.add(listener);
+  return () => {
+    syncListeners.delete(listener);
+  };
+}
+
+function emitSyncState(state: SyncState, detail?: string) {
+  for (const l of syncListeners) l(state, detail);
+}
+
+export async function apiRequest<T = unknown>(
+  path: string,
+  options: {
+    method?: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE';
+    body?: unknown;
+    idempotencyKey?: string;
+    isWrite?: boolean;
+  } = {},
+): Promise<ApiResult<T>> {
+  const method = options.method ?? 'GET';
+  const isWrite = options.isWrite ?? method !== 'GET';
+
+  if (isWrite) emitSyncState('syncing');
+
+  try {
+    const headers: Record<string, string> = {};
+    if (options.body !== undefined) headers['Content-Type'] = 'application/json';
+    if (options.idempotencyKey) headers['Idempotency-Key'] = options.idempotencyKey;
+
+    const res = await fetch(`${API_BASE}${path}`, {
+      method,
+      headers,
+      credentials: 'include',
+      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+    });
+
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const msg = (json as { reason?: string; message?: string; error?: string }).reason
+        || (json as { message?: string }).message
+        || (json as { error?: string }).error
+        || `Request failed (${res.status})`;
+      if (isWrite) emitSyncState('error', msg);
+      return { ok: false, status: res.status, error: msg };
+    }
+
+    if (isWrite) emitSyncState('synced');
+    return { ok: true, status: res.status, data: json as T };
+  } catch {
+    if (isWrite) emitSyncState('offline', 'Network unreachable');
+    return { ok: false, status: 0, error: 'Unable to reach backend API' };
+  }
+}
+
 export async function checkBackendHealth(): Promise<boolean> {
   try {
     const controller = new AbortController();
@@ -9,41 +76,6 @@ export async function checkBackendHealth(): Promise<boolean> {
     return res.ok;
   } catch {
     return false;
-  }
-}
-
-export async function syncMoveTask(params: {
-  userId: string;
-  taskId: string;
-  targetColumnId: string;
-  prevRank?: string | null;
-  nextRank?: string | null;
-  expectedVersion: number;
-}): Promise<{ ok: boolean; status: number; reason?: string }> {
-  try {
-    const idempotencyKey = `move-${params.taskId}-${Date.now()}`;
-    const res = await fetch(`${API_BASE}/tasks/${params.taskId}/move`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-demo-user-id': params.userId,
-        'Idempotency-Key': idempotencyKey,
-      },
-      body: JSON.stringify({
-        targetColumnId: params.targetColumnId,
-        prevRank: params.prevRank ?? null,
-        nextRank: params.nextRank ?? null,
-        expectedVersion: params.expectedVersion,
-      }),
-    });
-    if (!res.ok) {
-      const data = await res.json().catch(() => ({}));
-      return { ok: false, status: res.status, reason: data.reason || data.message || 'Sync rejected' };
-    }
-    return { ok: true, status: res.status };
-  } catch {
-    // Backend offline: stay in local-first mode seamlessly
-    return { ok: true, status: 0 };
   }
 }
 
@@ -69,36 +101,10 @@ export interface AuthSessionInfo {
   } | null;
 }
 
-export async function verifyGoogleCredential(
-  idToken: string,
-): Promise<{ ok: boolean; outcome?: string; error?: string }> {
-  try {
-    const res = await fetch(`${API_BASE}/auth/google/token`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      credentials: 'include',
-      body: JSON.stringify({ idToken }),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      return {
-        ok: false,
-        error: data.message || data.error || 'Google sign-in verification failed.',
-      };
-    }
-    return { ok: true, outcome: data.outcome };
-  } catch {
-    return {
-      ok: false,
-      error: 'Unable to reach the authentication server. Ensure the backend is running.',
-    };
-  }
-}
-
 export async function fetchAuthSession(): Promise<AuthSessionInfo | null> {
   try {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 1800);
+    const timer = setTimeout(() => controller.abort(), 2000);
     const res = await fetch(`${API_BASE}/auth/me`, {
       credentials: 'include',
       signal: controller.signal,
@@ -111,16 +117,40 @@ export async function fetchAuthSession(): Promise<AuthSessionInfo | null> {
   }
 }
 
+export async function verifyGoogleCredential(
+  idToken: string,
+): Promise<{ ok: boolean; outcome?: string; error?: string }> {
+  const res = await apiRequest<{ outcome?: string }>('/auth/google/token', {
+    method: 'POST',
+    body: { idToken },
+    isWrite: false,
+  });
+  if (!res.ok) return { ok: false, error: res.error };
+  return { ok: true, outcome: res.data?.outcome };
+}
+
 export async function logoutSession(): Promise<boolean> {
-  try {
-    const res = await fetch(`${API_BASE}/auth/logout`, {
-      method: 'POST',
-      credentials: 'include',
-    });
-    return res.ok;
-  } catch {
-    return false;
-  }
+  const res = await apiRequest('/auth/logout', { method: 'POST', isWrite: false });
+  return res.ok;
+}
+
+export async function syncMoveTask(params: {
+  taskId: string;
+  targetColumnId: string;
+  prevRank?: string | null;
+  nextRank?: string | null;
+  expectedVersion: number;
+}): Promise<ApiResult> {
+  return apiRequest(`/tasks/${params.taskId}/move`, {
+    method: 'POST',
+    idempotencyKey: `move-${params.taskId}-${Date.now()}`,
+    body: {
+      targetColumnId: params.targetColumnId,
+      prevRank: params.prevRank ?? null,
+      nextRank: params.nextRank ?? null,
+      expectedVersion: params.expectedVersion,
+    },
+  });
 }
 
 export { API_BASE };

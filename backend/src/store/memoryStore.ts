@@ -18,6 +18,9 @@ import type {
   Task,
   User,
   WebhookConfig,
+  IntegrationConfig,
+  ExternalLink,
+  SyncCursor,
 } from '../types.js';
 import {
   SEED_AUDIT_LOGS,
@@ -60,6 +63,10 @@ class MemoryStore {
   public subscription: Subscription = clone(SEED_SUBSCRIPTION);
   public webhooks: WebhookConfig[] = clone(SEED_WEBHOOKS);
   public auditLogs: AuditLogEntry[] = clone(SEED_AUDIT_LOGS);
+  public integrations: IntegrationConfig[] = [];
+  public externalLinks: ExternalLink[] = [];
+  public syncCursors: SyncCursor[] = [];
+  public webhookDeliveries = new Set<string>();
 
   getAllRoles(): RoleDefinition[] {
     return [...SYSTEM_ROLES, ...this.customRoles].map((r) => {

@@ -10,6 +10,7 @@ import { ALL_ACTIONS, ROLE_POLICY_JSON_SCHEMA } from '../rbac/permissions.js';
 import { evaluatePermission, type ScopeChain } from '../rbac/policyEngine.js';
 import { memoryStore } from '../store/memoryStore.js';
 import type { Action, ScopeType, User } from '../types.js';
+import { phase2Router } from './phase2Routes.js';
 
 export const apiRouter = Router();
 
@@ -318,9 +319,18 @@ apiRouter.get('/tasks', (req: AuthenticatedRequest, res) => {
   const limit = Math.min(Number(req.query.limit ?? 50), 100);
   const cursor = typeof req.query.cursor === 'string' ? req.query.cursor : undefined;
   const projectId = typeof req.query.projectId === 'string' ? req.query.projectId : undefined;
+  const q = typeof req.query.q === 'string' ? req.query.q.trim().toLowerCase() : '';
+  const priority = typeof req.query.priority === 'string' ? req.query.priority : 'all';
+  const assigneeId = typeof req.query.assigneeId === 'string' ? req.query.assigneeId : 'all';
+  const label = typeof req.query.label === 'string' ? req.query.label : 'all';
 
   let items = memoryStore.tasks.filter((t) => {
+    if (t.deletedAt) return false;
     if (projectId && t.projectId !== projectId) return false;
+    if (priority !== 'all' && t.priority !== priority) return false;
+    if (assigneeId !== 'all' && t.assigneeId !== assigneeId) return false;
+    if (label !== 'all' && !t.labels.includes(label)) return false;
+    if (q && !`${t.taskKey} ${t.title} ${t.description} ${t.labels.join(' ')}`.toLowerCase().includes(q)) return false;
     return checkPerm(user, 'task:read', 'task', t.id, memoryStore.getScopeChainForTask(t.id)).allowed;
   });
 
@@ -731,3 +741,6 @@ apiRouter.post('/rbac/guest-shares', (req: AuthenticatedRequest, res) => {
   eventBus.publish(user.organizationId, 'rbac.changed', 'guest_share', share.id, { share });
   res.status(201).json(share);
 });
+
+// Mount extended Phase 2 CRUD, summary rollups, export & settings routes
+apiRouter.use(phase2Router);

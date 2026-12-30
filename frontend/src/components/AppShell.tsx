@@ -64,6 +64,8 @@ export function AppShell({
     state,
     currentUser,
     backendOnline,
+    syncState,
+    syncDetail,
     demoMode,
     darkMode,
     toggleDarkMode,
@@ -167,9 +169,32 @@ export function AppShell({
 
         <div className="p-3 border-t border-[var(--border)] space-y-2 text-[10px] text-[var(--text-muted)]">
           <div className="flex items-center justify-between">
-            <span className="flex items-center gap-1.5">
-              <span className={`w-2 h-2 rounded-full ${backendOnline ? 'bg-emerald-500' : 'bg-amber-500'}`} />
-              {backendOnline ? 'API Synced (Live)' : 'Local Persistence'}
+            <span
+              className="flex items-center gap-1.5"
+              title={syncDetail ?? (syncState === 'synced' ? 'Last write saved to backend' : syncState)}
+            >
+              <span
+                className={`w-2 h-2 rounded-full ${
+                  syncState === 'error'
+                    ? 'bg-rose-500'
+                    : syncState === 'syncing'
+                      ? 'bg-sky-500 animate-pulse'
+                      : syncState === 'synced'
+                        ? 'bg-emerald-500'
+                        : backendOnline
+                          ? 'bg-emerald-500'
+                          : 'bg-amber-500'
+                }`}
+              />
+              {syncState === 'error'
+                ? 'Sync Error'
+                : syncState === 'syncing'
+                  ? 'Saving…'
+                  : syncState === 'synced'
+                    ? 'Saved to API'
+                    : backendOnline
+                      ? 'API Connected'
+                      : 'Offline / Local'}
             </span>
             <button onClick={resetDemoData} title="Reset Sample Data" className="hover:text-[var(--text)]">
               <RotateCcw className="w-3 h-3" />
