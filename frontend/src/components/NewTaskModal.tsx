@@ -20,11 +20,12 @@ export function NewTaskModal({
   const [projectId, setProjectId] = useState(defaultProjectId ?? visibleProjects[0]?.id ?? '');
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
-  const [assigneeId, setAssigneeId] = useState<string>(visibleUsers[0]?.id ?? '');
+  const [assigneeId, setAssigneeId] = useState<string>('');
   const [priority, setPriority] = useState<Priority>('medium');
-  const [dueDate, setDueDate] = useState('2027-01-15');
-  const [labels, setLabels] = useState('delivery');
-  const [estimateHours, setEstimateHours] = useState('8');
+  const [dueDate, setDueDate] = useState('');
+  const [labels, setLabels] = useState('');
+  const [estimateHours, setEstimateHours] = useState('');
+  const [formError, setFormError] = useState<string | null>(null);
 
   React.useEffect(() => {
     if (defaultProjectId) setProjectId(defaultProjectId);
@@ -35,7 +36,15 @@ export function NewTaskModal({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!title.trim() || !projectId) return;
+    if (!title.trim() || !projectId) {
+      setFormError('Project and task title are required.');
+      return;
+    }
+    if (!dueDate) {
+      setFormError('Please select a due date.');
+      return;
+    }
+    setFormError(null);
     const ok = createTask({
       projectId,
       columnId: defaultColumnId,
@@ -50,6 +59,9 @@ export function NewTaskModal({
     if (ok) {
       setTitle('');
       setDescription('');
+      setDueDate('');
+      setLabels('');
+      setEstimateHours('');
       onClose();
     }
   };
@@ -71,6 +83,11 @@ export function NewTaskModal({
         </div>
 
         <div className="p-4 space-y-3 text-xs">
+          {formError && (
+            <div role="alert" className="rounded-md border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-[11px] text-rose-600 dark:text-rose-400">
+              {formError}
+            </div>
+          )}
           <div>
             <label className="block text-[11px] font-medium text-[var(--text-muted)] mb-1">Project</label>
             <select

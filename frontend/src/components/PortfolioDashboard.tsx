@@ -7,6 +7,7 @@ import {
   Archive,
   CheckCircle2,
   Clock,
+  Columns3,
   FolderKanban,
   Plus,
   Search,
@@ -16,7 +17,8 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { formatINR, formatShortDate, isOverdue } from '@/lib/format';
+import { ConfirmDialog } from './ConfirmDialog';
+import { formatDMY, formatINR, isOverdue } from '@/lib/format';
 import { usePlanner } from '@/lib/store';
 import type { HealthStatus, Priority, ProjectStatus } from '@/lib/types';
 
@@ -68,7 +70,24 @@ export function PortfolioDashboard({
   const [pfCode, setPfCode] = useState('');
   const [pfName, setPfName] = useState('');
   const [pfDesc, setPfDesc] = useState('');
-  const [pfBudget, setPfBudget] = useState('15000000');
+  const [pfBudget, setPfBudget] = useState('');
+  const [createError, setCreateError] = useState<string | null>(null);
+
+  // Column picker state (saved as view pref)
+  const [showColPicker, setShowColPicker] = useState(false);
+  const [visibleCols, setVisibleCols] = useState({
+    owner: true,
+    status: true,
+    priority: true,
+    dates: true,
+    budget: true,
+    progress: true,
+    tags: true,
+  });
+
+  // Accessible typed-confirmation delete dialogs (no window.confirm)
+  const [deleteTargetProject, setDeleteTargetProject] = useState<{ id: string; code: string; name: string } | null>(null);
+  const [deleteTargetPf, setDeleteTargetPf] = useState<{ id: string; code: string; name: string } | null>(null);
 
   const [ownerFilter, setOwnerFilter] = useState('all');
   const [statusFilter, setStatusFilter] = useState('all');
@@ -78,16 +97,16 @@ export function PortfolioDashboard({
   const [showArchived, setShowArchived] = useState(false);
   const [showCreate, setShowCreate] = useState(false);
 
-  // Create form state
+  // Create form state (no fake prefilled sample values)
   const [newName, setNewName] = useState('');
   const [newCode, setNewCode] = useState('');
-  const [newPortfolio, setNewPortfolio] = useState(state.portfolios[0]?.id ?? 'pf-core');
-  const [newOwner, setNewOwner] = useState(currentUser.id);
-  const [newPriority, setNewPriority] = useState<Priority>('high');
-  const [newBudget, setNewBudget] = useState('5000000');
-  const [newStart, setNewStart] = useState('2027-01-01');
-  const [newTarget, setNewTarget] = useState('2027-04-30');
-  const [newTags, setNewTags] = useState('q1, saas');
+  const [newPortfolio, setNewPortfolio] = useState(state.portfolios[0]?.id ?? '');
+  const [newOwner, setNewOwner] = useState('');
+  const [newPriority, setNewPriority] = useState<Priority>('medium');
+  const [newBudget, setNewBudget] = useState('');
+  const [newStart, setNewStart] = useState('');
+  const [newTarget, setNewTarget] = useState('');
+  const [newTags, setNewTags] = useState('');
 
   const allTags = useMemo(() => {
     const s = new Set<string>();
@@ -142,22 +161,34 @@ export function PortfolioDashboard({
 
   const handleCreate = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newName.trim() || !newCode.trim()) return;
+    if (!newName.trim() || !newCode.trim() || !newStart || !newTarget) {
+      setCreateError('Please fill in project name, code, start date, and target date.');
+      return;
+    }
+    if (newTarget < newStart) {
+      setCreateError('Target date cannot be earlier than start date.');
+      return;
+    }
+    setCreateError(null);
     const ok = createProject({
-      portfolioId: newPortfolio,
+      portfolioId: newPortfolio || state.portfolios[0]?.id || '',
       code: newCode.trim(),
       name: newName.trim(),
-      description: 'New portfolio initiative awaiting discovery.',
-      ownerId: newOwner,
+      description: '',
+      ownerId: newOwner || currentUser.id,
       priority: newPriority,
       startDate: newStart,
       targetDate: newTarget,
-      budgetInr: Number(newBudget) || 0,
+      budgetInr: Math.max(0, Number(newBudget) || 0),
       tags: newTags.split(',').map((t) => t.trim()).filter(Boolean),
     });
     if (ok) {
       setNewName('');
       setNewCode('');
+      setNewBudget('');
+      setNewStart('');
+      setNewTarget('');
+      setNewTags('');
       setShowCreate(false);
     }
   };
@@ -197,87 +228,75 @@ export function PortfolioDashboard({
         </div>
       </div>
 
-      {/* KPI Summary Cards */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3.5">
-          <div className="flex items-center justify-between text-xs text-[var(--text-muted)]">
-            <span>Active Projects</span>
-            <Activity className="w-4 h-4 text-indigo-500" />
+      {/* KPI Summary Strip (compact so 4+ project rows show cleanly on 1920x800) */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
+        <div className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 flex items-center justify-between gap-2">
+          <div>
+            <div className="text-[11px] text-[var(--text-muted)]">Active Projects</div>
+            <div className="flex items-baseline gap-1.5">
+              <span className="text-lg font-semibold tabular-nums">{activeProjects.length}</span>
+              <span className="text-[10px] text-emerald-600 dark:text-emerald-400">
+                {activeProjects.filter((p) => p.status === 'on_track').length} on track · {formatINR(totalActual)}/{formatINR(totalBudget)}
+              </span>
+            </div>
           </div>
-          <div className="mt-1.5 flex items-baseline gap-2">
-            <span className="text-2xl font-semibold tabular-nums">{activeProjects.length}</span>
-            <span className="text-[11px] text-emerald-600 dark:text-emerald-400">
-              {activeProjects.filter((p) => p.status === 'on_track').length} on track
-            </span>
-          </div>
-          <div className="mt-2 text-[11px] text-[var(--text-muted)] tabular-nums">
-            Spend {formatINR(totalActual)} / {formatINR(totalBudget)}
-          </div>
+          <Activity className="w-4 h-4 text-indigo-500 shrink-0" />
         </div>
 
-        <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3.5">
-          <div className="flex items-center justify-between text-xs text-[var(--text-muted)]">
-            <span>Overdue Tasks</span>
-            <Clock className="w-4 h-4 text-rose-500" />
+        <div className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 flex items-center justify-between gap-2">
+          <div>
+            <div className="text-[11px] text-[var(--text-muted)]">Overdue Tasks</div>
+            <div className="flex items-baseline gap-1.5">
+              <span className={`text-lg font-semibold tabular-nums ${overdueTaskCount > 0 ? 'text-rose-600 dark:text-rose-400' : ''}`}>
+                {overdueTaskCount}
+              </span>
+              <span className="text-[10px] text-[var(--text-muted)]">of {visibleTasks.length} visible</span>
+            </div>
           </div>
-          <div className="mt-1.5 flex items-baseline gap-2">
-            <span className={`text-2xl font-semibold tabular-nums ${overdueTaskCount > 0 ? 'text-rose-600 dark:text-rose-400' : ''}`}>
-              {overdueTaskCount}
-            </span>
-            <span className="text-[11px] text-[var(--text-muted)]">of {visibleTasks.length} visible</span>
-          </div>
-          <div className="mt-2 text-[11px] text-[var(--text-muted)]">
-            {visibleTasks.filter((t) => t.blockedByIds.length > 0).length} tasks with dependencies
-          </div>
+          <Clock className="w-4 h-4 text-rose-500 shrink-0" />
         </div>
 
-        <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3.5">
-          <div className="flex items-center justify-between text-xs text-[var(--text-muted)]">
-            <span>At-Risk / Off-Track</span>
-            <AlertTriangle className="w-4 h-4 text-amber-500" />
+        <div className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 flex items-center justify-between gap-2">
+          <div>
+            <div className="text-[11px] text-[var(--text-muted)]">At-Risk / Off-Track</div>
+            <div className="flex items-baseline gap-1.5">
+              <span className={`text-lg font-semibold tabular-nums ${atRiskCount > 0 ? 'text-amber-600 dark:text-amber-400' : ''}`}>
+                {atRiskCount}
+              </span>
+              <span className="text-[10px] text-[var(--text-muted)]">{rolledUpRisks.length} risks rolled up</span>
+            </div>
           </div>
-          <div className="mt-1.5 flex items-baseline gap-2">
-            <span className={`text-2xl font-semibold tabular-nums ${atRiskCount > 0 ? 'text-amber-600 dark:text-amber-400' : ''}`}>
-              {atRiskCount}
-            </span>
-            <span className="text-[11px] text-[var(--text-muted)]">need attention</span>
-          </div>
-          <div className="mt-2 text-[11px] text-[var(--text-muted)]">
-            {rolledUpRisks.length} critical/high risks rolled up
-          </div>
+          <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0" />
         </div>
 
-        <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3.5">
-          <div className="flex items-center justify-between text-xs text-[var(--text-muted)]">
-            <span>Resource Utilization</span>
-            <Users className="w-4 h-4 text-sky-500" />
+        <div className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 flex items-center justify-between gap-2">
+          <div className="flex-1 min-w-0">
+            <div className="text-[11px] text-[var(--text-muted)]">Resource Utilization</div>
+            <div className="flex items-center gap-2">
+              <span className="text-lg font-semibold tabular-nums">{avgUtilization}%</span>
+              <div className="flex-1 h-1.5 rounded-full bg-[var(--surface-muted)] overflow-hidden">
+                <div
+                  className={`h-full rounded-full ${avgUtilization > 95 ? 'bg-rose-500' : avgUtilization > 80 ? 'bg-amber-500' : 'bg-indigo-500'}`}
+                  style={{ width: `${Math.min(100, avgUtilization)}%` }}
+                />
+              </div>
+            </div>
           </div>
-          <div className="mt-1.5 flex items-baseline gap-2">
-            <span className="text-2xl font-semibold tabular-nums">{avgUtilization}%</span>
-            <span className="text-[11px] text-[var(--text-muted)]">
-              {state.resources.filter((r) => r.availabilityStatus === 'overallocated').length} overallocated
-            </span>
-          </div>
-          <div className="mt-2 h-1.5 w-full rounded-full bg-[var(--surface-muted)] overflow-hidden">
-            <div
-              className={`h-full rounded-full ${avgUtilization > 95 ? 'bg-rose-500' : avgUtilization > 80 ? 'bg-amber-500' : 'bg-indigo-500'}`}
-              style={{ width: `${Math.min(100, avgUtilization)}%` }}
-            />
-          </div>
+          <Users className="w-4 h-4 text-sky-500 shrink-0" />
         </div>
       </div>
 
-      {/* Rolled-up Critical Blocker Banner */}
+      {/* Compact Rolled-up Critical Blocker Banner */}
       {rolledUpRisks.length > 0 && (
-        <div className="rounded-xl border border-amber-500/30 bg-amber-500/5 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-          <div className="flex items-center gap-2">
-            <ShieldAlert className="w-4 h-4 text-amber-500 shrink-0" />
-            <span className="font-semibold text-amber-700 dark:text-amber-300">Portfolio Rollup Blockers:</span>
-            <span className="text-[var(--text)]">
+        <div className="rounded-lg border border-amber-500/30 bg-amber-500/5 px-3 py-1.5 flex items-center justify-between gap-2 text-[11px]">
+          <div className="flex items-center gap-2 min-w-0 truncate">
+            <ShieldAlert className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+            <span className="font-semibold text-amber-700 dark:text-amber-300 shrink-0">Blockers:</span>
+            <span className="text-[var(--text)] truncate">
               {rolledUpRisks.map((r) => r.title).join(' · ')}
             </span>
           </div>
-          <span className="text-[11px] font-mono text-amber-600 dark:text-amber-400">
+          <span className="text-[10px] font-mono text-amber-700 dark:text-amber-300 shrink-0">
             {rolledUpRisks.length} ACTIVE
           </span>
         </div>
@@ -320,24 +339,47 @@ export function PortfolioDashboard({
             <option key={t} value={t}>#{t}</option>
           ))}
         </select>
+        <div className="relative">
+          <button
+            type="button"
+            onClick={() => setShowColPicker((s) => !s)}
+            aria-label="Choose table columns"
+            className="px-2.5 py-1.5 text-xs rounded-md border border-[var(--border)] bg-[var(--bg)] hover:bg-[var(--surface-muted)] flex items-center gap-1"
+          >
+            <Columns3 className="w-3.5 h-3.5" /> Columns
+          </button>
+          {showColPicker && (
+            <div className="absolute right-0 mt-1 w-40 rounded-lg border border-[var(--border)] bg-[var(--surface)] shadow-xl p-2 z-30 space-y-1 text-xs">
+              {(Object.keys(visibleCols) as (keyof typeof visibleCols)[]).map((k) => (
+                <label key={k} className="flex items-center gap-2 px-1.5 py-1 rounded hover:bg-[var(--surface-muted)] cursor-pointer capitalize">
+                  <input
+                    type="checkbox"
+                    checked={visibleCols[k]}
+                    onChange={() => setVisibleCols((prev) => ({ ...prev, [k]: !prev[k] }))}
+                  />
+                  {k === 'budget' ? 'Budget (INR)' : k}
+                </label>
+              ))}
+            </div>
+          )}
+        </div>
       </div>
 
-      {/* High-Density Portfolio Table */}
+      {/* High-Density Portfolio Table (sticky header + non-wrapping names & budget) */}
       <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] overflow-hidden">
-        <div className="overflow-x-auto">
+        <div className="overflow-auto max-h-[52vh]">
           <table className="w-full text-left text-xs border-collapse">
-            <thead>
-              <tr className="border-b border-[var(--border)] bg-[var(--surface-muted)]/70 text-[11px] font-semibold text-[var(--text-muted)] uppercase tracking-wider">
-                <th className="py-2.5 px-3">Project</th>
-                <th className="py-2.5 px-3">Owner</th>
-                <th className="py-2.5 px-3">Status</th>
-                <th className="py-2.5 px-3 text-center">Health</th>
-                <th className="py-2.5 px-3">Priority</th>
-                <th className="py-2.5 px-3">Dates</th>
-                <th className="py-2.5 px-3 text-right">Budget vs Actual (INR)</th>
-                <th className="py-2.5 px-3 w-36">% Complete</th>
-                <th className="py-2.5 px-3">Tags</th>
-                <th className="py-2.5 px-3 text-right">Actions</th>
+            <thead className="sticky top-0 z-10 bg-[var(--surface-muted)]">
+              <tr className="border-b border-[var(--border)] text-[11px] font-semibold text-[var(--text-muted)] uppercase tracking-wider whitespace-nowrap">
+                <th className="py-2 px-3">Project</th>
+                {visibleCols.owner && <th className="py-2 px-3">Owner</th>}
+                {visibleCols.status && <th className="py-2 px-3">Status / Health</th>}
+                {visibleCols.priority && <th className="py-2 px-3">Priority</th>}
+                {visibleCols.dates && <th className="py-2 px-3">Dates (DD/MM/YYYY)</th>}
+                {visibleCols.budget && <th className="py-2 px-3 text-right whitespace-nowrap">Actual / Budget (INR)</th>}
+                {visibleCols.progress && <th className="py-2 px-3 w-32">% Complete</th>}
+                {visibleCols.tags && <th className="py-2 px-3">Tags</th>}
+                <th className="py-2 px-3 text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[var(--border)]">
@@ -351,8 +393,8 @@ export function PortfolioDashboard({
 
                 return (
                   <tr key={p.id} className={`hover:bg-[var(--surface-muted)]/50 transition-colors ${p.isArchived ? 'opacity-60' : ''}`}>
-                    <td className="py-2.5 px-3">
-                      <button onClick={() => onOpenBoard(p.id)} className="text-left group">
+                    <td className="py-2 px-3 whitespace-nowrap">
+                      <button type="button" onClick={() => onOpenBoard(p.id)} className="text-left group">
                         <div className="flex items-center gap-1.5">
                           <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-[var(--surface-muted)] border border-[var(--border)] text-[var(--text-muted)]">
                             {p.code}
@@ -361,85 +403,97 @@ export function PortfolioDashboard({
                             {p.name}
                           </span>
                         </div>
-                        <div className="text-[11px] text-[var(--text-muted)] mt-0.5 capitalize">
-                          Stage: {p.portfolioStage.replace('_', ' ')}
-                        </div>
                       </button>
                     </td>
-                    <td className="py-2.5 px-3">
-                      {owner ? (
-                        <div className="flex items-center gap-1.5">
-                          <span className={`w-5 h-5 rounded-full ${owner.avatarColor} text-white text-[9px] font-semibold flex items-center justify-center shrink-0`}>
-                            {owner.initials}
-                          </span>
-                          <span className="whitespace-nowrap">{owner.fullName.split(' ')[0]}</span>
-                        </div>
-                      ) : (
-                        '—'
-                      )}
-                    </td>
-                    <td className="py-2.5 px-3">
-                      {canManage ? (
-                        <select
-                          value={p.status}
-                          onChange={(e) => updateProjectStatus(p.id, e.target.value as ProjectStatus)}
-                          className={`text-[11px] font-medium px-2 py-0.5 rounded-full border cursor-pointer ${STATUS_META[p.status].badge}`}
-                        >
-                          <option value="on_track">On Track</option>
-                          <option value="at_risk">At Risk</option>
-                          <option value="off_track">Off Track</option>
-                          <option value="on_hold">On Hold</option>
-                        </select>
-                      ) : (
-                        <span className={`inline-flex text-[11px] font-medium px-2 py-0.5 rounded-full border ${STATUS_META[p.status].badge}`}>
-                          {STATUS_META[p.status].label}
-                        </span>
-                      )}
-                    </td>
-                    <td className="py-2.5 px-3 text-center">
-                      <span
-                        title={`Health: ${p.health.toUpperCase()}`}
-                        className={`inline-block w-2.5 h-2.5 rounded-full ${HEALTH_DOT[p.health]} ring-4 ring-opacity-20 ${p.health === 'green' ? 'ring-emerald-500' : p.health === 'amber' ? 'ring-amber-500' : 'ring-rose-500'}`}
-                      />
-                    </td>
-                    <td className="py-2.5 px-3">
-                      <span className={`inline-flex text-[11px] font-medium px-1.5 py-0.5 rounded border capitalize ${PRIORITY_META[p.priority]}`}>
-                        {p.priority}
-                      </span>
-                    </td>
-                    <td className="py-2.5 px-3 whitespace-nowrap text-[11px] text-[var(--text-muted)] tabular-nums">
-                      {formatShortDate(p.startDate)} → <span className="text-[var(--text)] font-medium">{formatShortDate(p.targetDate)}</span>
-                    </td>
-                    <td className="py-2.5 px-3 text-right tabular-nums">
-                      <div className="font-medium">{formatINR(p.actualSpendInr)}</div>
-                      <div className="text-[10px] text-[var(--text-muted)]">
-                        of {formatINR(p.budgetInr)} ({burnPct}%)
-                      </div>
-                    </td>
-                    <td className="py-2.5 px-3">
-                      <div className="flex items-center gap-2">
-                        <div className="flex-1 h-1.5 rounded-full bg-[var(--surface-muted)] overflow-hidden">
-                          <div
-                            className={`h-full rounded-full ${completion >= 70 ? 'bg-emerald-500' : completion >= 35 ? 'bg-indigo-500' : 'bg-amber-500'}`}
-                            style={{ width: `${completion}%` }}
+                    {visibleCols.owner && (
+                      <td className="py-2 px-3 whitespace-nowrap">
+                        {owner ? (
+                          <div className="flex items-center gap-1.5">
+                            <span className={`w-5 h-5 rounded-full ${owner.avatarColor} text-white text-[9px] font-semibold flex items-center justify-center shrink-0`}>
+                              {owner.initials}
+                            </span>
+                            <span>{owner.fullName.split(' ')[0]}</span>
+                          </div>
+                        ) : (
+                          '—'
+                        )}
+                      </td>
+                    )}
+                    {visibleCols.status && (
+                      <td className="py-2 px-3 whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1.5">
+                          <span
+                            title={`Health: ${p.health.toUpperCase()}`}
+                            className={`inline-block w-2 h-2 rounded-full ${HEALTH_DOT[p.health]}`}
                           />
+                          {canManage ? (
+                            <select
+                              aria-label={`Status for ${p.name}`}
+                              value={p.status}
+                              onChange={(e) => updateProjectStatus(p.id, e.target.value as ProjectStatus)}
+                              className={`text-[11px] font-medium px-2 py-0.5 rounded-full border cursor-pointer ${STATUS_META[p.status].badge}`}
+                            >
+                              <option value="on_track">On Track</option>
+                              <option value="at_risk">At Risk</option>
+                              <option value="off_track">Off Track</option>
+                              <option value="on_hold">On Hold</option>
+                            </select>
+                          ) : (
+                            <span className={`inline-flex text-[11px] font-medium px-2 py-0.5 rounded-full border ${STATUS_META[p.status].badge}`}>
+                              {STATUS_META[p.status].label}
+                            </span>
+                          )}
                         </div>
-                        <span className="text-[11px] font-mono tabular-nums w-8 text-right">{completion}%</span>
-                      </div>
-                    </td>
-                    <td className="py-2.5 px-3">
-                      <div className="flex flex-wrap gap-1 max-w-[160px]">
-                        {p.tags.map((t) => (
-                          <span key={t} className="px-1.5 py-0.5 rounded text-[10px] bg-[var(--surface-muted)] text-[var(--text-muted)]">
-                            #{t}
-                          </span>
-                        ))}
-                      </div>
-                    </td>
-                    <td className="py-2.5 px-3 text-right">
+                      </td>
+                    )}
+                    {visibleCols.priority && (
+                      <td className="py-2 px-3 whitespace-nowrap">
+                        <span className={`inline-flex text-[11px] font-medium px-1.5 py-0.5 rounded border capitalize ${PRIORITY_META[p.priority]}`}>
+                          {p.priority}
+                        </span>
+                      </td>
+                    )}
+                    {visibleCols.dates && (
+                      <td className="py-2 px-3 whitespace-nowrap text-[11px] text-[var(--text-muted)] tabular-nums">
+                        {formatDMY(p.startDate)} → <span className="text-[var(--text)] font-medium">{formatDMY(p.targetDate)}</span>
+                      </td>
+                    )}
+                    {visibleCols.budget && (
+                      <td className="py-2 px-3 text-right tabular-nums whitespace-nowrap">
+                        <span className="font-medium">{formatINR(p.actualSpendInr)}</span>
+                        <span className="text-[10px] text-[var(--text-muted)]"> / {formatINR(p.budgetInr)} ({burnPct}%)</span>
+                      </td>
+                    )}
+                    {visibleCols.progress && (
+                      <td className="py-2 px-3">
+                        <div className="flex items-center gap-2">
+                          <div className="flex-1 h-1.5 rounded-full bg-[var(--surface-muted)] overflow-hidden">
+                            <div
+                              className={`h-full rounded-full ${completion >= 70 ? 'bg-emerald-500' : completion >= 35 ? 'bg-indigo-500' : 'bg-amber-500'}`}
+                              style={{ width: `${completion}%` }}
+                            />
+                          </div>
+                          <span className="text-[11px] font-mono tabular-nums w-8 text-right">{completion}%</span>
+                        </div>
+                      </td>
+                    )}
+                    {visibleCols.tags && (
+                      <td className="py-2 px-3 whitespace-nowrap">
+                        <div className="flex gap-1">
+                          {p.tags.slice(0, 2).map((t) => (
+                            <span key={t} className="px-1.5 py-0.5 rounded text-[10px] bg-[var(--surface-muted)] text-[var(--text-muted)]">
+                              #{t}
+                            </span>
+                          ))}
+                        </div>
+                      </td>
+                    )}
+                    <td className="py-2 px-3 text-right whitespace-nowrap">
                       <div className="flex items-center justify-end gap-1">
                         <button
+                          type="button"
                           onClick={() => onOpenBoard(p.id)}
+                          aria-label={`Open Kanban board for ${p.name}`}
                           title="Open Kanban Board"
                           className="p-1.5 rounded hover:bg-indigo-500/10 text-indigo-600 dark:text-indigo-400"
                         >
@@ -447,7 +501,9 @@ export function PortfolioDashboard({
                         </button>
                         {canArchive && (
                           <button
+                            type="button"
                             onClick={() => toggleArchiveProject(p.id)}
+                            aria-label={p.isArchived ? `Restore ${p.name}` : `Archive ${p.name}`}
                             title={p.isArchived ? 'Restore Project' : 'Archive Project'}
                             className="p-1.5 rounded hover:bg-[var(--surface-muted)] text-[var(--text-muted)]"
                           >
@@ -456,11 +512,9 @@ export function PortfolioDashboard({
                         )}
                         {canDeleteProj && (
                           <button
-                            onClick={() => {
-                              if (window.confirm(`Permanently delete project ${p.code} (${p.name}) and all its boards/tasks?`)) {
-                                deleteProject(p.id);
-                              }
-                            }}
+                            type="button"
+                            onClick={() => setDeleteTargetProject({ id: p.id, code: p.code, name: p.name })}
+                            aria-label={`Delete project ${p.name}`}
                             title="Delete Project"
                             className="p-1.5 rounded hover:bg-rose-500/10 text-[var(--text-muted)] hover:text-rose-500"
                           >
@@ -522,11 +576,9 @@ export function PortfolioDashboard({
                 </div>
                 {canDeletePf && (
                   <button
-                    onClick={() => {
-                      if (window.confirm(`Delete portfolio ${pf.code} (${pf.name}) and all child projects/tasks?`)) {
-                        deletePortfolio(pf.id);
-                      }
-                    }}
+                    type="button"
+                    aria-label={`Delete portfolio ${pf.name}`}
+                    onClick={() => setDeleteTargetPf({ id: pf.id, code: pf.code, name: pf.name })}
                     title="Delete Portfolio"
                     className="p-1.5 rounded hover:bg-rose-500/10 text-[var(--text-muted)] hover:text-rose-500 shrink-0"
                   >
@@ -568,8 +620,10 @@ export function PortfolioDashboard({
               </div>
               <textarea rows={2} value={pfDesc} onChange={(e) => setPfDesc(e.target.value)} placeholder="Strategic objective / scope" className="w-full px-2.5 py-1.5 rounded border border-[var(--border)] bg-[var(--bg)]" />
               <label className="block">
-                <span className="text-[10px] text-[var(--text-muted)]">Budget (INR)</span>
-                <input type="number" min={0} value={pfBudget} onChange={(e) => setPfBudget(e.target.value)} className="mt-0.5 w-full px-2.5 py-1.5 rounded border border-[var(--border)] bg-[var(--bg)]" />
+                <span className="text-[10px] text-[var(--text-muted)]">
+                  Budget (INR) {Number(pfBudget) > 0 ? `· ${formatINR(Number(pfBudget))}` : ''}
+                </span>
+                <input type="number" min={0} placeholder="e.g., 15000000" value={pfBudget} onChange={(e) => setPfBudget(e.target.value)} className="mt-0.5 w-full px-2.5 py-1.5 rounded border border-[var(--border)] bg-[var(--bg)]" />
               </label>
             </div>
             <div className="flex justify-end gap-2 px-4 py-3 border-t border-[var(--border)] bg-[var(--surface-muted)]/50">
@@ -589,6 +643,11 @@ export function PortfolioDashboard({
               <button type="button" onClick={() => setShowCreate(false)} className="p-1 rounded hover:bg-[var(--surface-muted)]"><X className="w-4 h-4" /></button>
             </div>
             <div className="p-4 space-y-3 text-xs">
+              {createError && (
+                <div role="alert" className="rounded-md border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-[11px] text-rose-600 dark:text-rose-400">
+                  {createError}
+                </div>
+              )}
               <div className="grid grid-cols-3 gap-3">
                 <div className="col-span-2">
                   <label className="block text-[11px] text-[var(--text-muted)] mb-1">Project Name</label>
@@ -624,8 +683,10 @@ export function PortfolioDashboard({
                   </select>
                 </div>
                 <div>
-                  <label className="block text-[11px] text-[var(--text-muted)] mb-1">Budget (INR)</label>
-                  <input type="number" value={newBudget} onChange={(e) => setNewBudget(e.target.value)} className="w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-2 py-1.5" />
+                  <label className="block text-[11px] text-[var(--text-muted)] mb-1">
+                    Budget (INR) {Number(newBudget) > 0 ? `· ${formatINR(Number(newBudget))}` : ''}
+                  </label>
+                  <input type="number" min={0} placeholder="e.g., 5000000" value={newBudget} onChange={(e) => setNewBudget(e.target.value)} className="w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-2 py-1.5" />
                 </div>
                 <div>
                   <label className="block text-[11px] text-[var(--text-muted)] mb-1">Tags</label>
@@ -650,6 +711,41 @@ export function PortfolioDashboard({
           </form>
         </div>
       )}
+      {/* Accessible Delete Confirmation Dialogs requiring typed code */}
+      <ConfirmDialog
+        open={Boolean(deleteTargetProject)}
+        destructive
+        title={`Delete Project ${deleteTargetProject?.code ?? ''}?`}
+        description={
+          <>
+            This permanently deletes <strong>{deleteTargetProject?.name}</strong> and all of its boards, tasks, milestones, and risks.
+          </>
+        }
+        requireText={deleteTargetProject?.code}
+        confirmLabel="Delete Project"
+        onCancel={() => setDeleteTargetProject(null)}
+        onConfirm={() => {
+          if (deleteTargetProject) deleteProject(deleteTargetProject.id);
+          setDeleteTargetProject(null);
+        }}
+      />
+      <ConfirmDialog
+        open={Boolean(deleteTargetPf)}
+        destructive
+        title={`Delete Portfolio ${deleteTargetPf?.code ?? ''}?`}
+        description={
+          <>
+            This permanently deletes <strong>{deleteTargetPf?.name}</strong> and every project/task inside it.
+          </>
+        }
+        requireText={deleteTargetPf?.code}
+        confirmLabel="Delete Portfolio"
+        onCancel={() => setDeleteTargetPf(null)}
+        onConfirm={() => {
+          if (deleteTargetPf) deletePortfolio(deleteTargetPf.id);
+          setDeleteTargetPf(null);
+        }}
+      />
     </div>
   );
 }

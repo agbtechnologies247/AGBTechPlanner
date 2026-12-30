@@ -1,7 +1,7 @@
 'use client';
 
-import React, { useEffect, useRef, useState } from 'react';
-import { useRouter } from 'next/navigation';
+import React, { Suspense, useEffect, useRef, useState } from 'react';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { Loader2 } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
 import { MyTasksView } from '@/components/MyTasksView';
@@ -19,23 +19,56 @@ import { TimelineView } from '@/components/TimelineView';
 import { usePlanner } from '@/lib/store';
 import type { ViewKey } from '@/lib/types';
 
-export default function HomePage() {
+const VALID_VIEWS = new Set<ViewKey>([
+  'dashboard',
+  'portfolio-kanban',
+  'project-kanban',
+  'cross-project',
+  'my-tasks',
+  'timeline',
+  'risks',
+  'resources',
+  'rbac',
+  'settings',
+]);
+
+function PlannerWorkspace() {
   const router = useRouter();
+  const searchParams = useSearchParams();
   const { visibleProjects, authChecked, isAuthenticated, demoMode } = usePlanner();
-  const [activeView, setActiveView] = useState<ViewKey>('dashboard');
-  const [selectedProjectId, setSelectedProjectId] = useState<string>('proj-upi');
-  const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
-  const [globalSearch, setGlobalSearch] = useState('');
+
+  const initialView = (searchParams.get('view') as ViewKey | null) ?? 'dashboard';
+  const [activeView, setActiveView] = useState<ViewKey>(VALID_VIEWS.has(initialView) ? initialView : 'dashboard');
+  const [selectedProjectId, setSelectedProjectId] = useState<string>(searchParams.get('project') || 'proj-planner');
+  const [selectedTaskId, setSelectedTaskId] = useState<string | null>(searchParams.get('task') || null);
+  const [globalSearch, setGlobalSearch] = useState(searchParams.get('q') || '');
   const [showNewTask, setShowNewTask] = useState(false);
   const [newTaskDefaults, setNewTaskDefaults] = useState<{ projectId?: string; columnId?: string }>({});
   const [showShortcuts, setShowShortcuts] = useState(false);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const pendingG = useRef<number>(0);
 
+  // Keep URL query params synced with active view, project, task, and search filter
+  useEffect(() => {
+    const params = new URLSearchParams();
+    if (activeView !== 'dashboard') params.set('view', activeView);
+    if (selectedProjectId && (activeView === 'project-kanban' || activeView === 'cross-project')) {
+      params.set('project', selectedProjectId);
+    }
+    if (selectedTaskId) params.set('task', selectedTaskId);
+    if (globalSearch.trim()) params.set('q', globalSearch.trim());
+    const qs = params.toString();
+    const target = qs ? `/?${qs}` : '/';
+    if (`${window.location.pathname}${window.location.search}` !== target) {
+      window.history.replaceState(null, '', target);
+    }
+  }, [activeView, selectedProjectId, selectedTaskId, globalSearch]);
+
   // Redirect signed-out visitors to /login outside explicit demo mode
   useEffect(() => {
     if (authChecked && !isAuthenticated && !demoMode) {
-      router.replace('/login?next=/');
+      const current = `${window.location.pathname}${window.location.search}`;
+      router.replace(`/login?next=${encodeURIComponent(current || '/')}`);
     }
   }, [authChecked, isAuthenticated, demoMode, router]);
 
@@ -172,5 +205,20 @@ export default function HomePage() {
       />
       <ShortcutsModal open={showShortcuts} onClose={() => setShowShortcuts(false)} />
     </AppShell>
+  );
+}
+
+export default function HomePage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="min-h-screen flex items-center justify-center bg-[var(--bg)] text-[var(--text-muted)] text-xs gap-2">
+          <Loader2 className="w-4 h-4 animate-spin text-indigo-500" />
+          <span>Loading workspace…</span>
+        </div>
+      }
+    >
+      <PlannerWorkspace />
+    </Suspense>
   );
 }

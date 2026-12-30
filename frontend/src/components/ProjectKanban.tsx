@@ -583,25 +583,16 @@ export function ProjectKanban({
         <div className="flex items-center gap-2">
           {mode === 'project' && canConfigureBoard && (
             <button
+              type="button"
               onClick={() => setShowColModal(true)}
               className="px-2.5 py-1 text-xs rounded-md border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--surface-muted)] flex items-center gap-1"
             >
-              <Settings2 className="w-3.5 h-3.5" /> Columns & WIP
+              <Settings2 className="w-3.5 h-3.5" /> Columns &amp; WIP
             </button>
           )}
-          {activeProject &&
-            can('task:create', {
-              orgId: activeProject.organizationId,
-              portfolioId: activeProject.portfolioId,
-              projectId: activeProject.id,
-            }).allowed && (
-              <button
-                onClick={() => onOpenNewTask(activeProject.id)}
-                className="px-3 py-1 text-xs font-medium rounded-md bg-indigo-600 text-white hover:bg-indigo-700 flex items-center gap-1 shadow-xs"
-              >
-                <Plus className="w-3.5 h-3.5" /> Task
-              </button>
-            )}
+          <span className="hidden md:inline text-[11px] text-[var(--text-muted)]">
+            Scroll → for more stages
+          </span>
         </div>
       </div>
 
@@ -843,10 +834,10 @@ export function ProjectKanban({
                         : 'border-slate-200/80 dark:border-slate-800 bg-slate-100/60 dark:bg-[#0e131d]'
                   } flex flex-col min-h-[460px]`}
                 >
-                  {/* Column Header + 3-state WIP Gauge */}
+                  {/* Sticky Column Header + 3-state WIP Gauge */}
                   <div
-                    className={`p-2.5 pb-2 rounded-t-xl border-b border-slate-200/60 dark:border-slate-800/80 ${
-                      wipExceeded ? 'bg-rose-500/[0.06]' : ''
+                    className={`sticky top-0 z-10 backdrop-blur-xs p-2.5 pb-2 rounded-t-xl border-b border-slate-200/60 dark:border-slate-800/80 ${
+                      wipExceeded ? 'bg-rose-500/10' : 'bg-slate-100/95 dark:bg-[#0e131d]/95'
                     }`}
                   >
                     <div className="flex items-center justify-between gap-1.5">

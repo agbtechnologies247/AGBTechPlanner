@@ -2,6 +2,7 @@
 
 import React, { useState } from 'react';
 import { Plus, ShieldAlert, FileCheck2, Trash2, X } from 'lucide-react';
+import { ConfirmDialog } from './ConfirmDialog';
 import { usePlanner } from '@/lib/store';
 import type { RiskDecision } from '@/lib/types';
 
@@ -10,6 +11,7 @@ export function RisksDecisionsView() {
   const [filterType, setFilterType] = useState<'all' | 'risk' | 'decision'>('all');
   const [filterProject, setFilterProject] = useState('all');
   const [showAdd, setShowAdd] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<{ id: string; title: string; type: string } | null>(null);
 
   const [entryType, setEntryType] = useState<'risk' | 'decision'>('risk');
   const [projectId, setProjectId] = useState(visibleProjects[0]?.id ?? '');
@@ -127,9 +129,9 @@ export function RisksDecisionsView() {
                         )}
                         {p && can('risk:manage', { orgId: p.organizationId, portfolioId: p.portfolioId, projectId: p.id }).allowed && (
                           <button
-                            onClick={() => {
-                              if (window.confirm(`Delete ${r.entryType}: "${r.title}"?`)) deleteRisk(r.id);
-                            }}
+                            type="button"
+                            aria-label={`Delete ${r.entryType} ${r.title}`}
+                            onClick={() => setDeleteTarget({ id: r.id, title: r.title, type: r.entryType })}
                             title="Delete entry"
                             className="p-1 rounded hover:bg-rose-500/10 text-[var(--text-muted)] hover:text-rose-500"
                           >
@@ -215,6 +217,18 @@ export function RisksDecisionsView() {
           </form>
         </div>
       )}
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        destructive
+        title={`Delete ${deleteTarget?.type ?? 'entry'}?`}
+        description={<>Remove <strong>{deleteTarget?.title}</strong> from the log?</>}
+        confirmLabel="Delete"
+        onCancel={() => setDeleteTarget(null)}
+        onConfirm={() => {
+          if (deleteTarget) deleteRisk(deleteTarget.id);
+          setDeleteTarget(null);
+        }}
+      />
     </div>
   );
 }
