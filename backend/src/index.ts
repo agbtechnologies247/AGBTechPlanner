@@ -1,38 +1,16 @@
-import cors from 'cors';
-import express from 'express';
-import helmet from 'helmet';
-import { config } from './config.js';
+import { createApp } from './app.js';
+import { assertProductionConfig, config } from './config.js';
 import { closePool } from './db.js';
-import { rateLimit } from './middleware/rateLimit.js';
-import { apiRouter } from './routes/api.js';
-import { authRouter } from './routes/auth.js';
 
-const app = express();
+// Refuse to start in production if secrets are missing or still use dev defaults
+assertProductionConfig();
 
-app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
-app.use(
-  cors({
-    origin: config.corsOrigin.split(',').map((s) => s.trim()),
-    credentials: true,
-  }),
-);
-app.use(express.json({ limit: '2mb' }));
-app.use(rateLimit);
-
-app.use('/api/v1/auth', authRouter);
-app.use('/api/v1', apiRouter);
-
-app.get('/', (_req, res) => {
-  res.json({
-    name: 'AGBTech Portfolio Project Management Planner API',
-    version: '1.0.0',
-    docs: '/api/v1/rbac/schema',
-    health: '/api/v1/health',
-  });
-});
+const app = createApp();
 
 const server = app.listen(config.port, () => {
-  console.log(`[AGBTech Planner API] running on http://localhost:${config.port} (driver=${config.dbDriver})`);
+  console.log(
+    `[AGBTech Planner API] running on http://localhost:${config.port} (env=${config.nodeEnv}, driver=${config.dbDriver}, demoMode=${config.demoMode})`,
+  );
 });
 
 async function shutdown() {

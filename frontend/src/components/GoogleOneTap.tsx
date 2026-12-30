@@ -2,12 +2,9 @@
 
 import React, { useEffect, useRef, useState } from 'react';
 import { Loader2 } from 'lucide-react';
-import { verifyGoogleCredential } from '@/lib/apiClient';
+import { fetchAuthSession, verifyGoogleCredential } from '@/lib/apiClient';
 
-export const DEFAULT_GOOGLE_CLIENT_ID =
-  '762952675319-ij3n545g5ql7779ggf85vkqvihd5jat6.apps.googleusercontent.com';
-
-const GOOGLE_CLIENT_ID = process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID || DEFAULT_GOOGLE_CLIENT_ID;
+const ENV_GOOGLE_CLIENT_ID = process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID ?? '';
 
 interface GoogleCredentialResponse {
   credential?: string;
@@ -70,8 +67,17 @@ export function GoogleOneTap({
 }) {
   const buttonContainerRef = useRef<HTMLDivElement | null>(null);
   const [verifying, setVerifying] = useState(false);
+  const [clientId, setClientId] = useState(ENV_GOOGLE_CLIENT_ID);
 
   useEffect(() => {
+    if (ENV_GOOGLE_CLIENT_ID) return;
+    fetchAuthSession().then((sess) => {
+      if (sess?.googleClientId) setClientId(sess.googleClientId);
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!clientId) return;
     let cancelled = false;
     let retryTimer: ReturnType<typeof setInterval> | undefined;
 
@@ -106,7 +112,7 @@ export function GoogleOneTap({
       if (!gsi) return false;
 
       gsi.initialize({
-        client_id: GOOGLE_CLIENT_ID,
+        client_id: clientId,
         callback: handleCredentialResponse,
         auto_select: autoSelect,
         cancel_on_tap_outside: true,
@@ -147,14 +153,22 @@ export function GoogleOneTap({
         // ignore cleanup failures
       }
     };
-  }, [redirectTo, buttonText, autoSelect, onError]);
+  }, [clientId, redirectTo, buttonText, autoSelect, onError]);
+
+  if (!clientId) {
+    return (
+      <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300 text-center">
+        Google Sign-In is not configured yet.
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-2">
       {/* Declarative GIS markup for auto sign-up / One Tap */}
       <div
         id="g_id_onload"
-        data-client_id={GOOGLE_CLIENT_ID}
+        data-client_id={clientId}
         data-callback="handleCredentialResponse"
         data-auto_select={autoSelect ? 'true' : 'false'}
       />

@@ -49,10 +49,11 @@ export async function syncMoveTask(params: {
 
 export interface AuthSessionInfo {
   authenticated: boolean;
+  demoMode?: boolean;
   googleConfigured: boolean;
   googleOneTapConfigured?: boolean;
   googleClientId?: string | null;
-  allowedEmailDomains: string[];
+  allowedEmailDomains?: string[];
   user: {
     id: string;
     email: string;
@@ -60,6 +61,8 @@ export interface AuthSessionInfo {
     initials: string;
     avatarUrl: string | null;
     defaultRole: string;
+    isGuest?: boolean;
+    isSuperAdmin?: boolean;
     organizationId: string;
     emailVerified: boolean;
     googleLinked: boolean;

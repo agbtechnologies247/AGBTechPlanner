@@ -1,6 +1,8 @@
 'use client';
 
 import React, { useEffect, useRef, useState } from 'react';
+import { useRouter } from 'next/navigation';
+import { Loader2 } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
 import { MyTasksView } from '@/components/MyTasksView';
 import { NewTaskModal } from '@/components/NewTaskModal';
@@ -18,7 +20,8 @@ import { usePlanner } from '@/lib/store';
 import type { ViewKey } from '@/lib/types';
 
 export default function HomePage() {
-  const { visibleProjects } = usePlanner();
+  const router = useRouter();
+  const { visibleProjects, authChecked, isAuthenticated, demoMode } = usePlanner();
   const [activeView, setActiveView] = useState<ViewKey>('dashboard');
   const [selectedProjectId, setSelectedProjectId] = useState<string>('proj-upi');
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
@@ -28,6 +31,13 @@ export default function HomePage() {
   const [showShortcuts, setShowShortcuts] = useState(false);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const pendingG = useRef<number>(0);
+
+  // Redirect signed-out visitors to /login outside explicit demo mode
+  useEffect(() => {
+    if (authChecked && !isAuthenticated && !demoMode) {
+      router.replace('/login?next=/');
+    }
+  }, [authChecked, isAuthenticated, demoMode, router]);
 
   // Global keyboard shortcuts (g+key navigation, / search, n new task, ? help, Esc close)
   useEffect(() => {
@@ -91,6 +101,15 @@ export default function HomePage() {
     setSelectedProjectId(projectId);
     setActiveView('project-kanban');
   };
+
+  if (!authChecked || (!isAuthenticated && !demoMode)) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-[var(--bg)] text-[var(--text-muted)] text-xs gap-2">
+        <Loader2 className="w-4 h-4 animate-spin text-indigo-500" />
+        <span>{!authChecked ? 'Checking session…' : 'Redirecting to sign in…'}</span>
+      </div>
+    );
+  }
 
   return (
     <AppShell

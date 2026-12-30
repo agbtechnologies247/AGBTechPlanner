@@ -30,18 +30,6 @@ export const SEED_ORG: Organization = {
 
 export const SEED_USERS: User[] = [
   {
-    id: 'user-shubham',
-    organizationId: ORG_ID,
-    email: 'shubhampardhi24@gmail.com',
-    fullName: 'Shubham Pardhi',
-    initials: 'SP',
-    title: 'Super Admin · Org Admin',
-    department: 'Executive',
-    isGuest: false,
-    defaultRole: 'org_admin',
-    emailVerified: true,
-  },
-  {
     id: 'user-ananya',
     organizationId: ORG_ID,
     email: 'ananya.sharma@agbtech.in',
@@ -209,7 +197,7 @@ export const SEED_PROJECTS: Project[] = [
     portfolioId: 'pf-platform',
     code: 'VLT',
     name: 'Zero-Trust & VeraCrypt Hardening',
-    description: 'Encrypt PostgreSQL volumes with VeraCrypt on VPS 147.79.67.234, automate key rotation, and pass SOC2 Type II controls.',
+    description: 'Encrypt PostgreSQL data volumes at rest, automate key rotation, and pass SOC2 Type II controls.',
     ownerId: 'user-ananya',
     status: 'off_track',
     health: 'red',
@@ -456,7 +444,7 @@ export const SEED_TASKS: Task[] = [
     columnId: 'board-vault-in_progress',
     taskKey: 'VLT-301',
     title: 'Mount VeraCrypt encrypted volume for PostgreSQL PGDATA',
-    description: 'Configure AES-256-XTS VeraCrypt container on VPS 147.79.67.234 with automated pre-start verification and encrypted offsite backups.',
+    description: 'Configure AES-256-XTS encrypted container for PostgreSQL storage with automated pre-start verification and encrypted offsite backups.',
     assigneeId: 'user-ananya',
     reporterId: 'user-ananya',
     priority: 'critical',
@@ -473,7 +461,7 @@ export const SEED_TASKS: Task[] = [
     blockingIds: ['task-pulse-1'],
     blockedByIds: [],
     attachments: [
-      { id: 'att-2', name: 'VeraCrypt-Runbook-147.79.67.234.md', url: 'https://wiki.agbtech.in/veracrypt', kind: 'link', avScanStatus: 'clean', uploadedAt: '2026-12-11T15:00:00Z' },
+      { id: 'att-2', name: 'Storage-Encryption-Runbook.md', url: 'https://wiki.agbtech.in/encryption', kind: 'link', avScanStatus: 'clean', uploadedAt: '2026-12-11T15:00:00Z' },
     ],
     comments: [],
     reviewStatus: 'none',
@@ -546,7 +534,6 @@ export const SEED_TASKS: Task[] = [
 ];
 
 export const SEED_ROLE_BINDINGS: RoleBinding[] = [
-  { id: 'rb-super', organizationId: ORG_ID, userId: 'user-shubham', roleKey: 'org_admin', scopeType: 'org', scopeId: ORG_ID, grantedBy: 'system', createdAt: '2026-09-01T00:00:00Z' },
   { id: 'rb-1', organizationId: ORG_ID, userId: 'user-ananya', roleKey: 'org_admin', scopeType: 'org', scopeId: ORG_ID, grantedBy: 'system', createdAt: '2026-09-01T00:00:00Z' },
   { id: 'rb-2', organizationId: ORG_ID, userId: 'user-rohan', roleKey: 'portfolio_manager', scopeType: 'portfolio', scopeId: 'pf-core', grantedBy: 'user-ananya', createdAt: '2026-09-10T00:00:00Z' },
   // Notice: Priya is assigned ONLY to PF-CORE projects (UPI & PLS) — Vault & AI stay hidden unless org/portfolio scoped!
@@ -603,7 +590,7 @@ export const SEED_RISKS: RiskDecision[] = [
     projectId: 'proj-vault',
     entryType: 'risk',
     title: 'VeraCrypt unattended reboot requires key passphrase mount',
-    description: 'If VPS 147.79.67.234 restarts unexpectedly, PostgreSQL waits until encrypted volume is mounted via SSH/keyfile.',
+    description: 'If the database host restarts unexpectedly, PostgreSQL waits until the encrypted volume is unlocked via runbook.',
     severity: 'critical',
     likelihood: 'medium',
     status: 'mitigating',

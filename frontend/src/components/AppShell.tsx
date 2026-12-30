@@ -64,6 +64,7 @@ export function AppShell({
     state,
     currentUser,
     backendOnline,
+    demoMode,
     darkMode,
     toggleDarkMode,
     switchUser,
@@ -209,22 +210,24 @@ export function AppShell({
           </div>
 
           <div className="flex items-center gap-2">
-            {/* Live RBAC Role Switcher */}
-            <div className="flex items-center gap-1.5 rounded-md border border-indigo-500/30 bg-indigo-500/5 px-2 py-1">
-              <Shield className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
-              <select
-                value={currentUser.id}
-                onChange={(e) => switchUser(e.target.value)}
-                title="Switch active user to test RBAC permissions & scope visibility live"
-                className="bg-transparent text-[11px] font-medium focus:outline-none cursor-pointer max-w-[165px]"
-              >
-                {state.users.map((u) => (
-                  <option key={u.id} value={u.id} className="bg-[var(--surface)] text-[var(--text)]">
-                    {u.fullName.split(' ')[0]} · {u.defaultRole.replace('_', ' ')}
-                  </option>
-                ))}
-              </select>
-            </div>
+            {/* Live RBAC Role Switcher — strictly Demo Mode only */}
+            {demoMode && (
+              <div className="flex items-center gap-1.5 rounded-md border border-indigo-500/30 bg-indigo-500/5 px-2 py-1">
+                <Shield className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
+                <select
+                  value={currentUser.id}
+                  onChange={(e) => switchUser(e.target.value)}
+                  title="Switch active user to test RBAC permissions & scope visibility live (demo mode)"
+                  className="bg-transparent text-[11px] font-medium focus:outline-none cursor-pointer max-w-[165px]"
+                >
+                  {state.users.map((u) => (
+                    <option key={u.id} value={u.id} className="bg-[var(--surface)] text-[var(--text)]">
+                      {u.fullName.split(' ')[0]} · {u.defaultRole.replace('_', ' ')}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
 
             <button
               onClick={onOpenNewTask}

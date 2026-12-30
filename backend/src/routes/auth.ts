@@ -21,7 +21,7 @@ import {
   setOAuthStateCookie,
   setSessionCookie,
 } from '../auth/sessions.js';
-import { config, isGoogleAuthConfigured, isGoogleOneTapConfigured } from '../config.js';
+import { config, isGoogleAuthConfigured, isGoogleOneTapConfigured, isSuperAdminEmail } from '../config.js';
 import { memoryStore } from '../store/memoryStore.js';
 
 export const authRouter = Router();
@@ -43,10 +43,10 @@ authRouter.get('/me', (req, res) => {
 
   res.json({
     authenticated: Boolean(user && session),
+    demoMode: config.demoMode,
     googleConfigured: isGoogleAuthConfigured(),
     googleOneTapConfigured: isGoogleOneTapConfigured(),
     googleClientId: config.googleClientId || null,
-    allowedEmailDomains: config.allowedEmailDomains,
     user: user
       ? {
           id: user.id,
@@ -55,12 +55,23 @@ authRouter.get('/me', (req, res) => {
           initials: user.initials,
           avatarUrl: user.avatarUrl ?? null,
           defaultRole: user.defaultRole,
+          isGuest: user.isGuest,
+          isSuperAdmin: isSuperAdminEmail(user.email),
           organizationId: user.organizationId,
           emailVerified: Boolean(user.emailVerified),
           googleLinked: Boolean(user.googleSub),
         }
       : null,
-    organization: user ? memoryStore.organization : null,
+    organization: user
+      ? {
+          id: memoryStore.organization.id,
+          slug: memoryStore.organization.slug,
+          name: memoryStore.organization.name,
+          currency: memoryStore.organization.currency,
+          ssoEnforced: memoryStore.organization.ssoEnforced,
+          planTier: memoryStore.organization.planTier,
+        }
+      : null,
   });
 });
 
@@ -154,7 +165,11 @@ authRouter.post('/google/token', async (req, res) => {
     const claims = await verifyGoogleIdToken(parsed.data.idToken, parsed.data.nonce);
     const result = resolveOrProvisionGoogleUser(claims);
     if (result.error) {
-      res.status(403).json({ error: result.error, message: 'Account domain is not permitted for this workspace.' });
+      const message =
+        result.error === 'signup_restricted'
+          ? 'Sign-up is restricted to invited emails or approved domains.'
+          : 'Account domain is not permitted for this workspace.';
+      res.status(403).json({ error: result.error, message });
       return;
     }
 
@@ -166,7 +181,17 @@ authRouter.post('/google/token', async (req, res) => {
     res.json({
       authenticated: true,
       outcome: result.outcome,
-      user: result.user,
+      user: {
+        id: result.user.id,
+        email: result.user.email,
+        fullName: result.user.fullName,
+        initials: result.user.initials,
+        avatarUrl: result.user.avatarUrl ?? null,
+        defaultRole: result.user.defaultRole,
+        isGuest: result.user.isGuest,
+        isSuperAdmin: isSuperAdminEmail(result.user.email),
+        organizationId: result.user.organizationId,
+      },
     });
   } catch (err) {
     res.status(401).json({

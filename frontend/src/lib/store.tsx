@@ -39,6 +39,9 @@ interface PlannerContextValue {
   state: PlannerState;
   currentUser: User;
   backendOnline: boolean;
+  authChecked: boolean;
+  isAuthenticated: boolean;
+  demoMode: boolean;
   darkMode: boolean;
   toggleDarkMode: () => void;
   toast: ToastMessage | null;
@@ -153,6 +156,9 @@ export function PlannerProvider({ children }: { children: React.ReactNode }) {
   const [hydrated, setHydrated] = useState(false);
   const [darkMode, setDarkMode] = useState(false);
   const [backendOnline, setBackendOnline] = useState(false);
+  const [authChecked, setAuthChecked] = useState(false);
+  const [isAuthenticated, setIsAuthenticated] = useState(false);
+  const [demoMode, setDemoMode] = useState(process.env.NEXT_PUBLIC_DEMO_MODE === 'true');
   const [toast, setToast] = useState<ToastMessage | null>(null);
 
   useEffect(() => {
@@ -160,31 +166,6 @@ export function PlannerProvider({ children }: { children: React.ReactNode }) {
       const saved = localStorage.getItem(STORAGE_KEY);
       if (saved) {
         const parsed = JSON.parse(saved) as PlannerState;
-        // Ensure Super Admin Shubham Pardhi always exists with org_admin rights even on older saved snapshots
-        const hasSuper = parsed.users?.some((u) => u.email.toLowerCase() === 'shubhampardhi24@gmail.com');
-        if (!hasSuper) {
-          parsed.users = [INITIAL_STATE.users[0], ...(parsed.users ?? [])];
-        }
-        const superUser = parsed.users.find((u) => u.email.toLowerCase() === 'shubhampardhi24@gmail.com')!;
-        superUser.defaultRole = 'org_admin';
-        superUser.isGuest = false;
-        const hasSuperBind = parsed.roleBindings?.some(
-          (b) => b.userId === superUser.id && b.roleKey === 'org_admin' && b.scopeType === 'org',
-        );
-        if (!hasSuperBind) {
-          parsed.roleBindings = [
-            {
-              id: 'rb-super',
-              userId: superUser.id,
-              roleKey: 'org_admin',
-              scopeType: 'org',
-              scopeId: parsed.organization.id,
-              grantedBy: 'system',
-              createdAt: new Date().toISOString(),
-            },
-            ...(parsed.roleBindings ?? []),
-          ];
-        }
         if (!parsed.rolePermissionOverrides) parsed.rolePermissionOverrides = {};
         setState(parsed);
       }
@@ -199,58 +180,77 @@ export function PlannerProvider({ children }: { children: React.ReactNode }) {
     setHydrated(true);
     checkBackendHealth().then(setBackendOnline);
 
-    // Sync real authenticated Google session user (super admin -> org_admin, everyone else -> guest)
-    fetchAuthSession().then((sess) => {
-      if (!sess?.authenticated || !sess.user) return;
-      const gUser = sess.user;
-      const emailLower = gUser.email.toLowerCase();
-      const isSuper = emailLower === 'shubhampardhi24@gmail.com';
-      setState((prev) => {
-        const existing = prev.users.find((u) => u.email.toLowerCase() === emailLower);
-        if (existing) {
-          const nextRole = isSuper ? 'org_admin' : existing.defaultRole;
+    // Sync real authenticated Google session user (super admin flag comes from backend)
+    fetchAuthSession()
+      .then((sess) => {
+        if (sess?.demoMode === true) {
+          setDemoMode(true);
+        } else if (sess) {
+          setDemoMode(false);
+        }
+        if (!sess?.authenticated || !sess.user) {
+          setIsAuthenticated(false);
+          return;
+        }
+        setIsAuthenticated(true);
+        const gUser = sess.user;
+        const emailLower = gUser.email.toLowerCase();
+        const isSuper = Boolean(gUser.isSuperAdmin);
+        setState((prev) => {
+          const existing = prev.users.find((u) => u.email.toLowerCase() === emailLower);
+          if (existing) {
+            const nextRole = isSuper ? 'org_admin' : gUser.defaultRole || existing.defaultRole;
+            return {
+              ...prev,
+              currentUserId: existing.id,
+              users: prev.users.map((u) =>
+                u.id === existing.id
+                  ? {
+                      ...u,
+                      defaultRole: nextRole,
+                      isSuperAdmin: isSuper,
+                      isGuest: isSuper ? false : Boolean(gUser.isGuest ?? u.isGuest),
+                    }
+                  : u,
+              ),
+            };
+          }
+          const newId = gUser.id || `user-g-${Date.now()}`;
+          const created: User = {
+            id: newId,
+            organizationId: prev.organization.id,
+            email: emailLower,
+            fullName: gUser.fullName,
+            initials: gUser.initials || emailLower.slice(0, 2).toUpperCase(),
+            title: isSuper ? 'Super Admin · Org Admin' : 'Guest (Pending Role Assignment)',
+            department: isSuper ? 'Executive' : 'External / New',
+            isGuest: !isSuper,
+            isSuperAdmin: isSuper,
+            defaultRole: isSuper ? 'org_admin' : 'guest',
+            avatarColor: isSuper ? 'bg-indigo-700' : 'bg-rose-600',
+          };
           return {
             ...prev,
-            currentUserId: existing.id,
-            users: prev.users.map((u) =>
-              u.id === existing.id ? { ...u, defaultRole: nextRole, isGuest: isSuper ? false : u.isGuest } : u,
-            ),
+            currentUserId: newId,
+            users: [...prev.users, created],
+            roleBindings: isSuper
+              ? [
+                  {
+                    id: `rb-super-${Date.now()}`,
+                    userId: newId,
+                    roleKey: 'org_admin',
+                    scopeType: 'org',
+                    scopeId: prev.organization.id,
+                    grantedBy: 'system',
+                    createdAt: new Date().toISOString(),
+                  },
+                  ...prev.roleBindings,
+                ]
+              : prev.roleBindings,
           };
-        }
-        const newId = gUser.id || `user-g-${Date.now()}`;
-        const created: User = {
-          id: newId,
-          organizationId: prev.organization.id,
-          email: emailLower,
-          fullName: gUser.fullName,
-          initials: gUser.initials || emailLower.slice(0, 2).toUpperCase(),
-          title: isSuper ? 'Super Admin · Org Admin' : 'Guest (Pending Role Assignment)',
-          department: isSuper ? 'Executive' : 'External / New',
-          isGuest: !isSuper,
-          defaultRole: isSuper ? 'org_admin' : 'guest',
-          avatarColor: isSuper ? 'bg-indigo-700' : 'bg-rose-600',
-        };
-        return {
-          ...prev,
-          currentUserId: newId,
-          users: [...prev.users, created],
-          roleBindings: isSuper
-            ? [
-                {
-                  id: `rb-super-${Date.now()}`,
-                  userId: newId,
-                  roleKey: 'org_admin',
-                  scopeType: 'org',
-                  scopeId: prev.organization.id,
-                  grantedBy: 'system',
-                  createdAt: new Date().toISOString(),
-                },
-                ...prev.roleBindings,
-              ]
-            : prev.roleBindings,
-        };
-      });
-    });
+        });
+      })
+      .finally(() => setAuthChecked(true));
   }, []);
 
   useEffect(() => {
@@ -373,6 +373,10 @@ export function PlannerProvider({ children }: { children: React.ReactNode }) {
   };
 
   const switchUser = (userId: string) => {
+    if (!demoMode) {
+      notify('Role switching is disabled outside demo mode.', 'error');
+      return;
+    }
     const next = state.users.find((u) => u.id === userId);
     if (!next) return;
     setState((prev) => ({ ...prev, currentUserId: userId }));
@@ -1025,8 +1029,8 @@ export function PlannerProvider({ children }: { children: React.ReactNode }) {
     }
     const target = state.users.find((u) => u.id === userId);
     if (!target) return false;
-    if (target.email.toLowerCase() === 'shubhampardhi24@gmail.com' && roleKey !== 'org_admin') {
-      notify('Super Admin (shubhampardhi24@gmail.com) must keep Org Admin role.', 'warning');
+    if (target.isSuperAdmin && roleKey !== 'org_admin') {
+      notify('Super Admin must keep the Org Admin role.', 'warning');
       return false;
     }
     const prevRole = target.defaultRole;
@@ -1127,8 +1131,8 @@ export function PlannerProvider({ children }: { children: React.ReactNode }) {
     }
     const target = state.users.find((u) => u.id === userId);
     if (!target) return false;
-    if (target.email.toLowerCase() === 'shubhampardhi24@gmail.com') {
-      notify('Super Admin (shubhampardhi24@gmail.com) cannot be deleted.', 'error');
+    if (target.isSuperAdmin) {
+      notify('Super Admin cannot be deleted.', 'error');
       return false;
     }
     if (target.id === currentUser.id) {
@@ -1286,6 +1290,9 @@ export function PlannerProvider({ children }: { children: React.ReactNode }) {
         state,
         currentUser,
         backendOnline,
+        authChecked,
+        isAuthenticated,
+        demoMode,
         darkMode,
         toggleDarkMode,
         toast,

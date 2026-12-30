@@ -103,7 +103,7 @@ export function RbacSecurityView() {
             <Shield className="w-5 h-5 text-indigo-500" /> Hierarchical RBAC, Users &amp; Immutable Audit
           </h1>
           <p className="text-xs text-[var(--text-muted)]">
-            Super Admin: <code className="font-mono text-[var(--text)]">shubhampardhi24@gmail.com</code> · New Google users default to <span className="font-semibold text-amber-600 dark:text-amber-400">Guest</span> until promoted.
+            Super Admin is configured via <code className="font-mono text-[var(--text)]">SUPER_ADMIN_EMAILS</code> · New Google users default to <span className="font-semibold text-amber-600 dark:text-amber-400">Guest</span> until promoted.
           </p>
         </div>
         <div className="inline-flex flex-wrap rounded-lg border border-[var(--border)] bg-[var(--surface)] p-0.5 text-xs">
@@ -232,7 +232,7 @@ export function RbacSecurityView() {
                 </thead>
                 <tbody className="divide-y divide-[var(--border)]">
                   {state.users.map((u) => {
-                    const isSuper = u.email.toLowerCase() === 'shubhampardhi24@gmail.com';
+                    const isSuper = Boolean(u.isSuperAdmin);
                     return (
                       <tr key={u.id} className="hover:bg-[var(--surface-muted)]/30">
                         <td className="py-2.5 px-3">

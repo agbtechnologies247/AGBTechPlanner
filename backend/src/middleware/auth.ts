@@ -13,11 +13,14 @@ export interface AuthenticatedRequest extends Request {
 }
 
 /**
- * Auth middleware.
- * Priority:
- *  1. Verified HTTP-only opaque session cookie (`agbtech_session`) issued by Google OIDC
- *  2. Signed Bearer token lookup
- *  3. Local demo header (`x-demo-user-id`) for non-production RBAC role-switching
+ * Strict session-only authentication middleware.
+ *
+ * Production & non-demo mode:
+ *  - Accepts ONLY a valid, non-revoked HTTP-only opaque session cookie (`agbtech_session`).
+ *  - NEVER accepts `Authorization: Bearer <user id or email>`, `x-demo-user-id`, or `?userId=`.
+ *
+ * Explicit Demo Mode (`DEMO_MODE=true` AND `NODE_ENV !== 'production'`):
+ *  - Allows `x-demo-user-id`, `?userId=`, or the first seed user fallback for local demos.
  */
 export function requireAuth(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
   const cookieToken = parseCookie(req, config.sessionCookieName);
@@ -33,31 +36,23 @@ export function requireAuth(req: AuthenticatedRequest, res: Response, next: Next
     }
   }
 
-  const demoUserId =
-    req.header('x-demo-user-id') || (typeof req.query.userId === 'string' ? req.query.userId : undefined);
-  const authHeader = req.header('authorization');
+  // Demo helpers are strictly gated on explicit DEMO_MODE=true AND non-production
+  if (config.demoMode && !config.isProd) {
+    const demoUserId =
+      req.header('x-demo-user-id') || (typeof req.query.userId === 'string' ? req.query.userId : undefined);
+    const user = demoUserId
+      ? memoryStore.users.find((u) => u.id === demoUserId)
+      : memoryStore.users[0];
 
-  let user: User | undefined;
-
-  if (!config.isProd && demoUserId) {
-    user = memoryStore.users.find((u) => u.id === demoUserId);
-  } else if (authHeader?.startsWith('Bearer ')) {
-    const token = authHeader.slice('Bearer '.length).trim();
-    user = memoryStore.users.find((u) => u.id === token || u.email === token);
-  } else if (!config.isProd) {
-    // Effortless local exploration default
-    user = memoryStore.users[0];
+    if (user) {
+      req.auth = { user, organizationId: user.organizationId, viaSessionCookie: false };
+      next();
+      return;
+    }
   }
 
-  if (!user) {
-    res.status(401).json({ error: 'unauthorized', message: 'Valid authentication session required.' });
-    return;
-  }
-
-  req.auth = {
-    user,
-    organizationId: user.organizationId,
-    viaSessionCookie: false,
-  };
-  next();
+  res.status(401).json({
+    error: 'unauthorized',
+    message: 'Valid authentication session required.',
+  });
 }

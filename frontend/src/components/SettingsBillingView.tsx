@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState } from 'react';
-import { CreditCard, GitBranch, KeyRound, Lock, Server, ShieldCheck, Webhook } from 'lucide-react';
+import { CreditCard, KeyRound, Lock, ShieldCheck, Webhook } from 'lucide-react';
 import { usePlanner } from '@/lib/store';
 
 export function SettingsBillingView() {
@@ -15,13 +15,13 @@ export function SettingsBillingView() {
   return (
     <div className="space-y-4">
       <div>
-        <h1 className="text-lg font-semibold tracking-tight">Tenant Settings, Billing & Deployment</h1>
+        <h1 className="text-lg font-semibold tracking-tight">Tenant Settings &amp; Billing</h1>
         <p className="text-xs text-[var(--text-muted)]">
-          SSO/OIDC controls, SaaS plan entitlements, outbound webhooks, VeraCrypt encryption status, and CI/CD pipeline metadata.
+          SSO/OIDC controls, SaaS plan entitlements, data protection, and outbound webhooks.
         </p>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-3">
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
         {/* Subscription & Entitlements */}
         <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4 space-y-3">
           <div className="flex items-center justify-between">
@@ -49,39 +49,18 @@ export function SettingsBillingView() {
           ))}
         </div>
 
-        {/* VeraCrypt Encryption */}
+        {/* Data Security Status */}
         <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4 space-y-2 text-xs">
           <div className="flex items-center justify-between">
             <span className="font-semibold flex items-center gap-1.5">
-              <ShieldCheck className="w-4 h-4 text-emerald-500" /> Encryption at Rest
+              <ShieldCheck className="w-4 h-4 text-emerald-500" /> Security &amp; Compliance
             </span>
             <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">
-              VeraCrypt
+              Protected
             </span>
           </div>
           <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
-            PostgreSQL PGDATA & automated WAL backups are staged on an AES-256-XTS VeraCrypt volume mounted at{' '}
-            <code className="font-mono text-[10px]">/mnt/secure-pgdata</code>. Runbook stored in{' '}
-            <code className="font-mono text-[10px]">infra/veracrypt/</code>.
-          </p>
-          <div className="pt-1 flex items-center gap-1.5 text-[11px] font-mono text-[var(--text-muted)]">
-            <Server className="w-3.5 h-3.5" /> Backend VPS: 147.79.67.234
-          </div>
-        </div>
-
-        {/* CI/CD Metadata */}
-        <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4 space-y-2 text-xs">
-          <div className="flex items-center justify-between">
-            <span className="font-semibold flex items-center gap-1.5">
-              <GitBranch className="w-4 h-4 text-indigo-500" /> CI/CD Pipeline
-            </span>
-            <span className="text-[10px] px-2 py-0.5 rounded-full bg-sky-500/10 text-sky-600 dark:text-sky-400">
-              GitHub Actions
-            </span>
-          </div>
-          <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
-            Configured in <code className="font-mono text-[10px]">.github/workflows/ci-cd.yml</code> for{' '}
-            <span className="font-medium text-[var(--text)]">agbtechnologies247/AGBTechPlanner</span>. Runs typecheck, RBAC tests, builds, migrations, and SSH deploy using GitHub Secrets.
+            Tenant data is encrypted in transit (TLS) and at rest with strict row-level isolation, HTTP-only session cookies, and an append-only audit trail.
           </p>
         </div>
       </div>

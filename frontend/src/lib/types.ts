@@ -83,6 +83,7 @@ export interface User {
   title: string;
   department: string;
   isGuest: boolean;
+  isSuperAdmin?: boolean;
   defaultRole: RoleKey;
   avatarColor: string;
 }

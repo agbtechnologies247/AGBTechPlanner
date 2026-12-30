@@ -3,34 +3,44 @@ import { Router, type Response } from 'express';
 import { z } from 'zod';
 import { eventBus } from '../events/eventBus.js';
 import { compareRanks, initialRank, rankBetween } from '../lexorank.js';
+import { isSuperAdminEmail } from '../config.js';
 import { requireAuth, type AuthenticatedRequest } from '../middleware/auth.js';
 import { idempotencyGuard } from '../middleware/idempotency.js';
-import { ALL_ACTIONS, ROLE_POLICY_JSON_SCHEMA, SYSTEM_ROLES } from '../rbac/permissions.js';
+import { ALL_ACTIONS, ROLE_POLICY_JSON_SCHEMA } from '../rbac/permissions.js';
 import { evaluatePermission, type ScopeChain } from '../rbac/policyEngine.js';
 import { memoryStore } from '../store/memoryStore.js';
 import type { Action, ScopeType, User } from '../types.js';
 
 export const apiRouter = Router();
 
-// Public health check for CI/CD & Docker
+// Public minimal health check for load balancers / CI/CD
 apiRouter.get('/health', (_req, res) => {
   res.json({
     status: 'ok',
     service: 'agbtech-planner-api',
-    sseClients: eventBus.getActiveClientCount(),
-    outboxCount: eventBus.outbox.length,
     timestamp: new Date().toISOString(),
   });
 });
 
-// Public RBAC Policy JSON Schema
-apiRouter.get('/rbac/schema', (_req, res) => {
-  res.json(ROLE_POLICY_JSON_SCHEMA);
-});
-
-// Everything below requires auth + idempotency support
+// Everything below requires verified authentication + idempotency support
 apiRouter.use(requireAuth);
 apiRouter.use(idempotencyGuard);
+
+// RBAC Policy JSON Schema (requires authentication + read authorization)
+apiRouter.get('/rbac/schema', (req: AuthenticatedRequest, res) => {
+  const user = req.auth!.user;
+  const canRead =
+    checkPerm(user, 'org:read_directory', 'org', user.organizationId, { orgId: user.organizationId }).allowed ||
+    checkPerm(user, 'audit:read', 'org', user.organizationId, { orgId: user.organizationId }).allowed ||
+    checkPerm(user, 'org:create_custom_role', 'org', user.organizationId, { orgId: user.organizationId }).allowed;
+  if (!canRead) {
+    return deny(res, {
+      reason: 'Authorization required to read RBAC policy schema.',
+      matchedRule: 'default_deny',
+    });
+  }
+  res.json(ROLE_POLICY_JSON_SCHEMA);
+});
 
 function checkPerm(
   user: User,
@@ -65,17 +75,39 @@ function deny(res: Response, decision: { reason: string; matchedRule: string }) 
 }
 
 // ----------------------------------------------------------------------------
-// REAL-TIME SSE STREAM
+// REAL-TIME SSE STREAM (authorized & scoped per user/project)
 // ----------------------------------------------------------------------------
 apiRouter.get('/events/stream', (req: AuthenticatedRequest, res) => {
   const user = req.auth!.user;
+  const orgId = user.organizationId;
+
+  const canReadOrgEvents =
+    checkPerm(user, 'audit:read', 'org', orgId, { orgId }).allowed ||
+    checkPerm(user, 'org:manage_settings', 'org', orgId, { orgId }).allowed;
+
+  const allowedProjectIds = new Set(
+    memoryStore.projects
+      .filter((p) => checkPerm(user, 'project:read', 'project', p.id, { orgId, portfolioId: p.portfolioId, projectId: p.id }).allowed)
+      .map((p) => p.id),
+  );
+
+  if (!canReadOrgEvents && allowedProjectIds.size === 0) {
+    return deny(res, {
+      reason: 'No readable projects or org scope assigned for live event stream.',
+      matchedRule: 'default_deny',
+    });
+  }
+
   res.setHeader('Content-Type', 'text/event-stream');
   res.setHeader('Cache-Control', 'no-cache');
   res.setHeader('Connection', 'keep-alive');
   res.flushHeaders?.();
 
   const clientId = crypto.randomUUID();
-  eventBus.registerClient(clientId, user.organizationId, user.id, res);
+  eventBus.registerClient(clientId, orgId, user.id, res, {
+    canReadOrgEvents,
+    allowedProjectIds,
+  });
 
   const heartbeat = setInterval(() => {
     try {
@@ -128,11 +160,19 @@ apiRouter.get('/workspace', (req: AuthenticatedRequest, res) => {
 
   const visibleRisks = memoryStore.risks.filter((r) => visibleProjectIds.has(r.projectId));
 
+  const canManageSettings = checkPerm(user, 'org:manage_settings', 'org', orgId, { orgId }).allowed;
+  const canManageBilling = checkPerm(user, 'org:manage_billing', 'org', orgId, { orgId }).allowed;
+  const canManageUsers = checkPerm(user, 'org:manage_users', 'org', orgId, { orgId }).allowed;
+  const canShareGuest = checkPerm(user, 'guest:share', 'org', orgId, { orgId }).allowed;
+
   res.json({
     organization: memoryStore.organization,
-    currentUser: user,
+    currentUser: { ...user, isSuperAdmin: isSuperAdminEmail(user.email) },
     // Guests NEVER receive the full org directory
-    users: canReadDirectory ? memoryStore.users : [user],
+    users: (canReadDirectory ? memoryStore.users : [user]).map((u) => ({
+      ...u,
+      isSuperAdmin: isSuperAdminEmail(u.email),
+    })),
     portfolios: visiblePortfolios,
     projects: visibleProjects,
     milestones: memoryStore.milestones.filter((m) => visibleProjectIds.has(m.projectId)),
@@ -140,15 +180,15 @@ apiRouter.get('/workspace', (req: AuthenticatedRequest, res) => {
     tasks: visibleTasks,
     risks: visibleRisks,
     resources: canReadResources ? memoryStore.resources : [],
-    roles: memoryStore.getAllRoles(),
-    roleBindings: memoryStore.roleBindings,
-    policyOverrides: memoryStore.policyOverrides,
-    guestShares: user.isGuest ? memoryStore.guestShares.filter((g) => g.guestUserId === user.id) : memoryStore.guestShares,
+    roles: canReadDirectory ? memoryStore.getAllRoles() : [],
+    roleBindings: canManageUsers ? memoryStore.roleBindings : memoryStore.roleBindings.filter((b) => b.userId === user.id),
+    policyOverrides: canManageUsers ? memoryStore.policyOverrides : memoryStore.policyOverrides.filter((o) => o.userId === user.id),
+    guestShares: canShareGuest ? memoryStore.guestShares : memoryStore.guestShares.filter((g) => g.guestUserId === user.id),
     auditLogs: canReadAudit ? memoryStore.auditLogs : [],
-    subscription: memoryStore.subscription,
-    webhooks: memoryStore.webhooks,
-    actions: ALL_ACTIONS,
-    outboxEvents: eventBus.outbox.slice(0, 50),
+    subscription: canManageBilling ? memoryStore.subscription : null,
+    webhooks: canManageSettings ? memoryStore.webhooks : [],
+    actions: canReadDirectory ? ALL_ACTIONS : [],
+    outboxEvents: canReadAudit ? eventBus.outbox.slice(0, 50) : [],
   });
 });
 
@@ -358,7 +398,7 @@ apiRouter.post('/tasks/:id/move', (req: AuthenticatedRequest, res) => {
     toColumnId: targetCol.id,
     positionRank: task.positionRank,
     version: task.version,
-  });
+  }, { projectId: task.projectId });
 
   if (wipExceeded) {
     eventBus.publish(user.organizationId, 'wip.exceeded', 'board_column', targetCol.id, {
@@ -366,7 +406,7 @@ apiRouter.post('/tasks/:id/move', (req: AuthenticatedRequest, res) => {
       columnName: targetCol.name,
       currentCount: colCount,
       wipLimit: targetCol.wipLimit,
-    });
+    }, { projectId: task.projectId });
   }
 
   res.json({ task, wipExceeded, columnCount: colCount });
@@ -452,7 +492,20 @@ apiRouter.get('/audit-logs', (req: AuthenticatedRequest, res) => {
   res.json({ data: memoryStore.auditLogs });
 });
 
-apiRouter.get('/rbac/matrix', (_req, res) => {
+apiRouter.get('/rbac/matrix', (req: AuthenticatedRequest, res) => {
+  const user = req.auth!.user;
+  const orgId = user.organizationId;
+  const canRead =
+    checkPerm(user, 'org:read_directory', 'org', orgId, { orgId }).allowed ||
+    checkPerm(user, 'org:manage_users', 'org', orgId, { orgId }).allowed ||
+    checkPerm(user, 'org:create_custom_role', 'org', orgId, { orgId }).allowed ||
+    checkPerm(user, 'audit:read', 'org', orgId, { orgId }).allowed;
+  if (!canRead) {
+    return deny(res, {
+      reason: 'Authorization required to view the RBAC permission matrix.',
+      matchedRule: 'default_deny',
+    });
+  }
   res.json({
     actions: ALL_ACTIONS,
     roles: memoryStore.getAllRoles(),
@@ -631,7 +684,7 @@ apiRouter.delete('/rbac/users/:id', (req: AuthenticatedRequest, res) => {
     return;
   }
   const target = memoryStore.users[idx];
-  if (target.email.toLowerCase() === 'shubhampardhi24@gmail.com') {
+  if (isSuperAdminEmail(target.email)) {
     res.status(400).json({ error: 'cannot_delete_super_admin', message: 'Super Admin cannot be deleted.' });
     return;
   }

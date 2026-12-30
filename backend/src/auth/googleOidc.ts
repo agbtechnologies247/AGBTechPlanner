@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { config, isSuperAdminEmail } from '../config.js';
+import { config, isEmailInvited, isSuperAdminEmail, type RuntimeConfig } from '../config.js';
 import { memoryStore } from '../store/memoryStore.js';
 import type { User } from '../types.js';
 
@@ -176,45 +176,84 @@ export async function verifyGoogleIdToken(
   return claims;
 }
 
-export function isEmailDomainAllowed(email: string, orgAllowedDomains?: string[]): boolean {
+export function isEmailDomainAllowed(
+  email: string,
+  orgAllowedDomains?: string[],
+  cfg: RuntimeConfig = config,
+): boolean {
   const domain = email.split('@')[1]?.toLowerCase() ?? '';
   if (!domain) return false;
   const restrictions =
     orgAllowedDomains && orgAllowedDomains.length > 0
       ? orgAllowedDomains.map((d) => d.toLowerCase())
-      : config.allowedEmailDomains;
+      : cfg.allowedEmailDomains;
   if (restrictions.length === 0) return true;
   return restrictions.includes(domain);
+}
+
+export function canEmailSignIn(
+  email: string,
+  opts: {
+    existingUser?: boolean;
+    orgAllowedDomains?: string[];
+    cfg?: RuntimeConfig;
+  } = {},
+): { allowed: boolean; error?: 'domain_restricted' | 'signup_restricted' } {
+  const cfg = opts.cfg ?? config;
+  const emailLower = email.trim().toLowerCase();
+  if (isSuperAdminEmail(emailLower, cfg)) return { allowed: true };
+  if (opts.existingUser) return { allowed: true };
+  if (isEmailInvited(emailLower, cfg)) return { allowed: true };
+
+  const hasDomainList =
+    (opts.orgAllowedDomains && opts.orgAllowedDomains.length > 0) || cfg.allowedEmailDomains.length > 0;
+  if (hasDomainList) {
+    return isEmailDomainAllowed(emailLower, opts.orgAllowedDomains, cfg)
+      ? { allowed: true }
+      : { allowed: false, error: 'domain_restricted' };
+  }
+
+  if (cfg.allowOpenSignup) return { allowed: true };
+  return { allowed: false, error: 'signup_restricted' };
 }
 
 /**
  * Maps verified Google claims to a SaaS user:
  *  1. Match by immutable `google_sub`
  *  2. Else link existing verified-email account (sets `google_sub`)
- *  3. Else provision a new user + default Org Admin role binding
+ *  3. Else provision a new user if allowed by SUPER_ADMIN_EMAILS, INVITED_EMAILS,
+ *     ALLOWED_EMAIL_DOMAINS, or explicit ALLOW_OPEN_SIGNUP=true
  */
-export function resolveOrProvisionGoogleUser(claims: {
-  sub: string;
-  email: string;
-  email_verified: boolean;
-  name?: string;
-  picture?: string;
-}): { user: User; outcome: 'signed_in' | 'linked_existing' | 'created_new'; error?: string } {
+export function resolveOrProvisionGoogleUser(
+  claims: {
+    sub: string;
+    email: string;
+    email_verified: boolean;
+    name?: string;
+    picture?: string;
+  },
+  cfg: RuntimeConfig = config,
+): { user: User; outcome: 'signed_in' | 'linked_existing' | 'created_new'; error?: string } {
   const emailLower = claims.email.toLowerCase();
+  const isSuperAdmin = isSuperAdminEmail(emailLower, cfg);
+  const existingBySub = memoryStore.users.find((u) => u.googleSub === claims.sub);
+  const existingByEmail = memoryStore.users.find((u) => u.email.toLowerCase() === emailLower);
 
-  // Check global / workspace domain restrictions
-  if (!isEmailDomainAllowed(emailLower, memoryStore.organization.allowedEmailDomains)) {
+  const accessCheck = canEmailSignIn(emailLower, {
+    existingUser: Boolean(existingBySub || existingByEmail),
+    orgAllowedDomains: memoryStore.organization.allowedEmailDomains,
+    cfg,
+  });
+  if (!accessCheck.allowed) {
     return {
       user: null as unknown as User,
       outcome: 'signed_in',
-      error: 'domain_restricted',
+      error: accessCheck.error ?? 'signup_restricted',
     };
   }
 
-  const isSuperAdmin = isSuperAdminEmail(emailLower);
-
   // 1. Existing user mapped by google_sub
-  const bySub = memoryStore.users.find((u) => u.googleSub === claims.sub);
+  const bySub = existingBySub;
   if (bySub) {
     bySub.lastLoginAt = new Date().toISOString();
     bySub.avatarUrl = claims.picture ?? bySub.avatarUrl ?? null;
@@ -243,7 +282,7 @@ export function resolveOrProvisionGoogleUser(claims: {
   }
 
   // 2. Link existing account if email matches & is verified
-  const byEmail = memoryStore.users.find((u) => u.email.toLowerCase() === emailLower);
+  const byEmail = existingByEmail;
   if (byEmail) {
     if (!claims.email_verified) {
       return { user: null as unknown as User, outcome: 'signed_in', error: 'email_unverified' };
@@ -284,7 +323,7 @@ export function resolveOrProvisionGoogleUser(claims: {
   }
 
   // 3. Provision new user:
-  //    - SUPER_ADMIN_EMAILS (shubhampardhi24@gmail.com) -> full Org Admin
+  //    - SUPER_ADMIN_EMAILS -> full Org Admin
   //    - Everyone else -> strictly LEAST-PRIVILEGE 'guest' until Admin promotes them!
   const displayName = claims.name?.trim() || emailLower.split('@')[0];
   const initials = displayName
