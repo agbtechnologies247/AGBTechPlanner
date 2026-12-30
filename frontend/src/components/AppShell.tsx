@@ -107,6 +107,11 @@ export function AppShell({
   } = usePlanner();
 
   const canExport = can('export:data', { orgId: state.organization.id }).allowed;
+  const canAccessRbac =
+    can('org:manage_users', { orgId: state.organization.id }).allowed ||
+    can('org:create_custom_role', { orgId: state.organization.id }).allowed ||
+    can('audit:read', { orgId: state.organization.id }).allowed;
+  const canAccessSettings = can('org:manage_settings', { orgId: state.organization.id }).allowed;
   const [authSession, setAuthSession] = useState<AuthSessionInfo | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
@@ -116,6 +121,11 @@ export function AppShell({
 
   const handleLogout = async () => {
     await logoutSession();
+    try {
+      localStorage.removeItem('agbtech_planner_state_v1');
+    } catch {
+      // ignore storage errors
+    }
     setAuthSession(null);
     window.location.assign('/login?logged_out=1');
   };
@@ -171,17 +181,24 @@ export function AppShell({
 
   const renderNavGroups = (onPick?: () => void) => (
     <div className="space-y-3">
-      {NAV_GROUPS.map((group) => (
+      {NAV_GROUPS.map((group) => {
+        const visibleItems = group.items.filter((item) => {
+          if (item.key === 'rbac') return canAccessRbac;
+          if (item.key === 'settings') return canAccessSettings;
+          return true;
+        });
+        if (visibleItems.length === 0) return null;
+        return (
         <div key={group.title}>
           <div className="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
             {group.title}
           </div>
           <div className="space-y-0.5">
-            {group.items.map((item) => {
+            {visibleItems.map((item) => {
               const Icon = item.icon;
               const active = activeView === item.key;
               const isLockedForGuest =
-                currentUser.isGuest && ['resources', 'settings', 'portfolio-kanban'].includes(item.key);
+                currentUser.isGuest && ['resources', 'portfolio-kanban'].includes(item.key);
               return (
                 <button
                   key={item.key}
@@ -212,7 +229,8 @@ export function AppShell({
             })}
           </div>
         </div>
-      ))}
+        );
+      })}
     </div>
   );
 

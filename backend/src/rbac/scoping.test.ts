@@ -128,6 +128,22 @@ test('Scoped role changes do NOT grant org-wide access and enforce exact portfol
       assert.equal(pfIds.has('pf-plat'), false);
       assert.ok(ws.tasks.every((t) => pIds.has(t.projectId)), 'Every visible task must belong to a visible project');
 
+      // 6b. RBAC and Audit endpoints are STRICTLY Org Admin only!
+      for (const path of ['/audit-logs', '/rbac/matrix', '/rbac/schema']) {
+        const deniedRes = await fetch(`${base}/api/v1${path}`, { headers: userHeaders });
+        assert.equal(deniedRes.status, 403, `Non-Org-Admin must get 403 on ${path}`);
+        const allowedRes = await fetch(`${base}/api/v1${path}`, { headers: adminHeaders });
+        assert.equal(allowedRes.status, 200, `Org Admin must get 200 on ${path}`);
+      }
+      const wsCheck = (await (await fetch(`${base}/api/v1/workspace`, { headers: userHeaders })).json()) as {
+        auditLogs: unknown[];
+        roles: unknown[];
+        actions: unknown[];
+      };
+      assert.equal(wsCheck.auditLogs.length, 0, 'Non-Org-Admin must receive empty auditLogs');
+      assert.equal(wsCheck.roles.length, 0, 'Non-Org-Admin must receive empty roles list');
+      assert.equal(wsCheck.actions.length, 0, 'Non-Org-Admin must receive empty actions list');
+
       // 7. Changing default role to `member` preserves explicit portfolio/project bindings
       const memberRes = await fetch(`${base}/api/v1/rbac/users/${testUserId}/role`, {
         method: 'POST',

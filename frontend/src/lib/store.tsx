@@ -311,6 +311,13 @@ export function PlannerProvider({ children }: { children: React.ReactNode }) {
           setIsAuthenticated(false);
           return;
         }
+        try {
+          if (sess.demoMode !== true) {
+            localStorage.removeItem(STORAGE_KEY);
+          }
+        } catch {
+          // ignore storage errors
+        }
         setIsAuthenticated(true);
         const gUser = sess.user;
         const emailLower = gUser.email.toLowerCase();

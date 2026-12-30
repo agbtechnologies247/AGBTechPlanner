@@ -117,7 +117,7 @@ export const SYSTEM_ROLES: RoleDefinition[] = [
     permissions: [
       'org:read_directory', 'portfolio:read', 'portfolio:create_project', 'portfolio:archive_project',
       'portfolio:assign_pm', 'portfolio:approve_gate', 'project:read', 'board:read', 'task:read',
-      'task:comment', 'risk:read', 'risk:manage', 'resource:read', 'audit:read', 'export:data',
+      'task:comment', 'risk:read', 'risk:manage', 'resource:read', 'export:data',
     ],
   },
   {
@@ -130,7 +130,7 @@ export const SYSTEM_ROLES: RoleDefinition[] = [
       'org:read_directory', 'portfolio:read', 'project:read', 'project:manage', 'board:read',
       'board:configure', 'board:manage_members', 'task:read', 'task:create', 'task:edit',
       'task:move', 'task:delete', 'task:comment', 'task:approve_review', 'risk:read',
-      'risk:manage', 'resource:read', 'guest:share', 'audit:read', 'export:data',
+      'risk:manage', 'resource:read', 'guest:share', 'export:data',
     ],
   },
   {

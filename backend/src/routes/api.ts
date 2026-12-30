@@ -29,16 +29,16 @@ apiRouter.get('/health', (_req, res) => {
 apiRouter.use(requireAuth);
 apiRouter.use(idempotencyGuard);
 
-// RBAC Policy JSON Schema (requires authentication + read authorization)
+// RBAC Policy JSON Schema (Org Admin only)
 apiRouter.get('/rbac/schema', (req: AuthenticatedRequest, res) => {
   const user = req.auth!.user;
   const canRead =
-    checkPerm(user, 'org:read_directory', 'org', user.organizationId, { orgId: user.organizationId }).allowed ||
-    checkPerm(user, 'audit:read', 'org', user.organizationId, { orgId: user.organizationId }).allowed ||
-    checkPerm(user, 'org:create_custom_role', 'org', user.organizationId, { orgId: user.organizationId }).allowed;
+    checkPerm(user, 'org:manage_users', 'org', user.organizationId, { orgId: user.organizationId }).allowed ||
+    checkPerm(user, 'org:create_custom_role', 'org', user.organizationId, { orgId: user.organizationId }).allowed ||
+    checkPerm(user, 'org:manage_settings', 'org', user.organizationId, { orgId: user.organizationId }).allowed;
   if (!canRead) {
     return deny(res, {
-      reason: 'Authorization required to read RBAC policy schema.',
+      reason: 'RBAC policy schema is restricted to Org Admin.',
       matchedRule: 'default_deny',
     });
   }
@@ -185,14 +185,14 @@ apiRouter.get('/workspace', (req: AuthenticatedRequest, res) => {
     tasks: visibleTasks,
     risks: visibleRisks,
     resources: canReadResources ? memoryStore.resources : [],
-    roles: canReadDirectory ? memoryStore.getAllRoles() : [],
+    roles: canManageUsers || canManageSettings ? memoryStore.getAllRoles() : [],
     roleBindings: canManageUsers ? memoryStore.roleBindings : memoryStore.roleBindings.filter((b) => b.userId === user.id),
     policyOverrides: canManageUsers ? memoryStore.policyOverrides : memoryStore.policyOverrides.filter((o) => o.userId === user.id),
     guestShares: canShareGuest ? memoryStore.guestShares : memoryStore.guestShares.filter((g) => g.guestUserId === user.id),
     auditLogs: canReadAudit ? memoryStore.auditLogs : [],
     subscription: canManageBilling ? memoryStore.subscription : null,
     webhooks: canManageSettings ? memoryStore.webhooks : [],
-    actions: canReadDirectory ? ALL_ACTIONS : [],
+    actions: canManageUsers || canManageSettings ? ALL_ACTIONS : [],
     outboxEvents: canReadAudit ? eventBus.outbox.slice(0, 50) : [],
   });
 });
@@ -511,13 +511,12 @@ apiRouter.get('/rbac/matrix', (req: AuthenticatedRequest, res) => {
   const user = req.auth!.user;
   const orgId = user.organizationId;
   const canRead =
-    checkPerm(user, 'org:read_directory', 'org', orgId, { orgId }).allowed ||
     checkPerm(user, 'org:manage_users', 'org', orgId, { orgId }).allowed ||
     checkPerm(user, 'org:create_custom_role', 'org', orgId, { orgId }).allowed ||
-    checkPerm(user, 'audit:read', 'org', orgId, { orgId }).allowed;
+    checkPerm(user, 'org:manage_settings', 'org', orgId, { orgId }).allowed;
   if (!canRead) {
     return deny(res, {
-      reason: 'Authorization required to view the RBAC permission matrix.',
+      reason: 'RBAC permission matrix is restricted to Org Admin.',
       matchedRule: 'default_deny',
     });
   }

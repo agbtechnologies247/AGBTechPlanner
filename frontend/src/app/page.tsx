@@ -2,7 +2,7 @@
 
 import React, { Suspense, useEffect, useRef, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { Loader2 } from 'lucide-react';
+import { Loader2, Lock } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
 import { MyTasksView } from '@/components/MyTasksView';
 import { NewTaskModal } from '@/components/NewTaskModal';
@@ -35,7 +35,12 @@ const VALID_VIEWS = new Set<ViewKey>([
 function PlannerWorkspace() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const { visibleProjects, authChecked, isAuthenticated, demoMode } = usePlanner();
+  const { state, currentUser, can, visibleProjects, authChecked, isAuthenticated, demoMode } = usePlanner();
+  const canAccessRbac =
+    can('org:manage_users', { orgId: state.organization.id }).allowed ||
+    can('org:create_custom_role', { orgId: state.organization.id }).allowed ||
+    can('audit:read', { orgId: state.organization.id }).allowed;
+  const canAccessSettings = can('org:manage_settings', { orgId: state.organization.id }).allowed;
 
   const initialView = (searchParams.get('view') as ViewKey | null) ?? 'dashboard';
   const [activeView, setActiveView] = useState<ViewKey>(VALID_VIEWS.has(initialView) ? initialView : 'dashboard');
@@ -193,8 +198,31 @@ function PlannerWorkspace() {
       {activeView === 'timeline' && <TimelineView onSelectTask={setSelectedTaskId} />}
       {activeView === 'risks' && <RisksDecisionsView />}
       {activeView === 'resources' && <ResourcesView />}
-      {activeView === 'rbac' && <RbacSecurityView />}
-      {activeView === 'settings' && <SettingsBillingView />}
+      {activeView === 'rbac' &&
+        (canAccessRbac ? (
+          <RbacSecurityView />
+        ) : (
+          <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-10 text-center space-y-2">
+            <Lock className="w-7 h-7 mx-auto text-amber-500" />
+            <h2 className="text-sm font-semibold">Access Restricted — Org Admin Only</h2>
+            <p className="text-xs text-[var(--text-muted)]">
+              RBAC management and audit logs are available strictly to Org Admins. Your current role is{' '}
+              <strong className="font-mono">{currentUser.defaultRole}</strong>.
+            </p>
+          </div>
+        ))}
+      {activeView === 'settings' &&
+        (canAccessSettings ? (
+          <SettingsBillingView />
+        ) : (
+          <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-10 text-center space-y-2">
+            <Lock className="w-7 h-7 mx-auto text-amber-500" />
+            <h2 className="text-sm font-semibold">Access Restricted — Org Admin Only</h2>
+            <p className="text-xs text-[var(--text-muted)]">
+              Workspace settings and integrations require Org Admin privileges.
+            </p>
+          </div>
+        ))}
 
       <TaskDrawer taskId={selectedTaskId} onClose={() => setSelectedTaskId(null)} />
       <NewTaskModal

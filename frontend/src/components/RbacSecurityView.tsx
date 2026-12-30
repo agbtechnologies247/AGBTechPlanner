@@ -314,7 +314,7 @@ export function RbacSecurityView() {
                           </select>
                         </td>
                         <td className="py-2.5 px-3">
-                          <div className="flex flex-wrap gap-1">
+                          <div className="flex flex-wrap items-center gap-1">
                             {userBindings.map((rb) => {
                               const label =
                                 rb.scopeType === 'org'
@@ -327,24 +327,88 @@ export function RbacSecurityView() {
                               return (
                                 <span
                                   key={rb.id}
-                                  className="px-1.5 py-0.5 rounded text-[10px] font-mono bg-indigo-500/10 text-indigo-700 dark:text-indigo-300"
+                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono bg-indigo-500/10 text-indigo-700 dark:text-indigo-300"
                                   title={`${rb.roleKey} @ ${rb.scopeType}:${rb.scopeId}`}
                                 >
-                                  {label}
+                                  <span>{label}</span>
+                                  {canManageUsers && !(isSuper && rb.scopeType === 'org') && (
+                                    <button
+                                      type="button"
+                                      aria-label={`Remove ${label} from ${u.email}`}
+                                      onClick={() => removeRoleBinding(rb.id)}
+                                      className="hover:text-rose-500 leading-none"
+                                    >
+                                      ×
+                                    </button>
+                                  )}
                                 </span>
                               );
                             })}
                             {userShares.map((gs) => (
                               <span
                                 key={gs.id}
-                                className="px-1.5 py-0.5 rounded text-[10px] font-mono bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono bg-amber-500/15 text-amber-700 dark:text-amber-300"
                               >
-                                Share: {state.projects.find((p) => p.id === gs.scopeId)?.code ?? gs.scopeId}
+                                <span>Share: {state.projects.find((p) => p.id === gs.scopeId)?.code ?? gs.scopeId}</span>
+                                {canShareGuest && (
+                                  <button
+                                    type="button"
+                                    aria-label={`Revoke share from ${u.email}`}
+                                    onClick={() => removeGuestShare(gs.id)}
+                                    className="hover:text-rose-500 leading-none"
+                                  >
+                                    ×
+                                  </button>
+                                )}
                               </span>
                             ))}
+                            {canManageUsers && !isSuper && (
+                              <select
+                                aria-label={`Assign portfolio or project to ${u.email}`}
+                                defaultValue=""
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  e.target.value = '';
+                                  if (!val) return;
+                                  const [scopeType, scopeId] = val.split('|') as [ScopeType, string];
+                                  if (!scopeType || !scopeId) return;
+                                  if (u.defaultRole === 'guest') {
+                                    addGuestShare({
+                                      guestUserId: u.id,
+                                      scopeType: 'project',
+                                      scopeId,
+                                      canComment: true,
+                                      canEdit: false,
+                                      expiresAt: '2027-06-30T23:59:59Z',
+                                    });
+                                  } else {
+                                    addRoleBinding(u.id, u.defaultRole, scopeType, scopeId);
+                                  }
+                                }}
+                                className="px-1.5 py-0.5 rounded border border-dashed border-indigo-500/50 bg-[var(--bg)] text-[10px] font-medium text-indigo-600 dark:text-indigo-300 cursor-pointer"
+                              >
+                                <option value="">+ Assign scope…</option>
+                                {u.defaultRole !== 'guest' && (
+                                  <optgroup label="Portfolios">
+                                    {state.portfolios.map((pf) => (
+                                      <option key={`pf-${pf.id}`} value={`portfolio|${pf.id}`}>
+                                        PF: {pf.code} — {pf.name}
+                                      </option>
+                                    ))}
+                                  </optgroup>
+                                )}
+                                <optgroup label="Projects">
+                                  {state.projects.map((p) => (
+                                    <option key={`pr-${p.id}`} value={`project|${p.id}`}>
+                                      Proj: {p.code} — {p.name}
+                                    </option>
+                                  ))}
+                                </optgroup>
+                              </select>
+                            )}
                             {userBindings.length === 0 && userShares.length === 0 && (
                               <span className="text-[10px] text-amber-600 dark:text-amber-400">
-                                None (assign below)
+                                None yet
                               </span>
                             )}
                           </div>
