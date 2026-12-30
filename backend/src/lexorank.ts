@@ -21,44 +21,47 @@ function stripBucket(rank: string): { bucket: string; value: string } {
   };
 }
 
-function midpoint(a: string, b: string): string {
-  // Ensure lexicographic invariant a < b
-  let i = 0;
-  let result = '';
-
-  while (true) {
-    const ca = i < a.length ? toDigit(a[i]) : 0;
-    const cb = i < b.length ? toDigit(b[i]) : BASE;
-
-    if (ca === cb) {
-      result += ALPHABET[ca];
-      i++;
-      continue;
-    }
-
-    if (cb - ca > 1) {
-      const mid = Math.floor((ca + cb) / 2);
-      result += ALPHABET[mid];
-      return result;
-    }
-
-    // Digits are adjacent (e.g. 'a' and 'b'): keep ca and bisect the suffix.
-    result += ALPHABET[ca];
-    const nextA = i + 1 < a.length ? a.slice(i + 1) : '';
-    if (nextA.length === 0) {
-      return result + MID_CHAR;
-    }
-    const suffixDigit = toDigit(nextA[0]);
-    if (suffixDigit < BASE - 1) {
-      const midSuffix = Math.floor((suffixDigit + BASE) / 2);
-      return result + ALPHABET[midSuffix];
-    }
-    // Carry on with high digits
-    a = nextA;
-    b = 'z'.repeat(nextA.length + 1);
-    i = 0;
-    continue;
+function fromBase36(s: string): bigint {
+  let val = 0n;
+  for (let i = 0; i < s.length; i++) {
+    val = val * BigInt(BASE) + BigInt(toDigit(s[i]));
   }
+  return val;
+}
+
+function toBase36Padded(val: bigint, length: number): string {
+  const raw = val.toString(BASE);
+  return raw.padStart(length, '0');
+}
+
+/**
+ * Exact fixed-width base-36 fractional midpoint.
+ * Because `lower`, `mid`, and `upper` share length `len` (when extended),
+ * the trailing `:` sentinel never inverts ASCII/SQL ordering even for digits `0`-`9`
+ * (since `':'` is ASCII 58 > `'9'` ASCII 57).
+ */
+function midpoint(a: string, b: string): string {
+  let len = Math.max(a.length, b.length, 6);
+  let pa = a.padEnd(len, '0');
+  let pb = b.padEnd(len, '0');
+  let bigA = fromBase36(pa);
+  let bigB = fromBase36(pb);
+
+  // If strings are equal after right-padding (e.g. a='010000' vs b='0100000'), extend once.
+  if (bigA >= bigB) {
+    return `${a}${MID_CHAR}`;
+  }
+
+  while (bigB - bigA <= 1n) {
+    len += 1;
+    pa = `${pa}0`;
+    pb = `${pb}0`;
+    bigA = bigA * BigInt(BASE);
+    bigB = bigB * BigInt(BASE);
+  }
+
+  const mid = (bigA + bigB) / 2n;
+  return toBase36Padded(mid, len);
 }
 
 export function initialRank(index: number): string {

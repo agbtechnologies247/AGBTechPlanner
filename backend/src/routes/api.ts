@@ -347,6 +347,8 @@ apiRouter.get('/tasks', (req: AuthenticatedRequest, res) => {
   const assigneeId = typeof req.query.assigneeId === 'string' ? req.query.assigneeId : 'all';
   const label = typeof req.query.label === 'string' ? req.query.label : 'all';
 
+  const allRoles = memoryStore.getAllRoles();
+  const projectsById = new Map(memoryStore.projects.map((p) => [p.id, p]));
   let items = memoryStore.tasks.filter((t) => {
     if (t.deletedAt) return false;
     if (projectId && t.projectId !== projectId) return false;
@@ -355,7 +357,25 @@ apiRouter.get('/tasks', (req: AuthenticatedRequest, res) => {
     if (label !== 'all' && !t.labels.includes(label)) return false;
     if (q && !`${t.taskKey} ${t.title} ${t.description} ${t.labels.join(' ')}`.toLowerCase().includes(q)) return false;
     if (!canViewExternalPrivacy(user, t)) return false;
-    return checkPerm(user, 'task:read', 'task', t.id, memoryStore.getScopeChainForTask(t.id)).allowed;
+    const proj = projectsById.get(t.projectId);
+    return evaluatePermission({
+      userId: user.id,
+      isGuest: user.isGuest,
+      action: 'task:read',
+      targetScope: 'task',
+      targetId: t.id,
+      scopeChain: {
+        orgId: t.organizationId,
+        portfolioId: proj?.portfolioId,
+        projectId: t.projectId,
+        boardId: t.boardId,
+        taskId: t.id,
+      },
+      roleBindings: memoryStore.roleBindings,
+      policyOverrides: memoryStore.policyOverrides,
+      guestShares: memoryStore.guestShares,
+      customRoles: allRoles,
+    }).allowed;
   });
 
   items = items.sort((a, b) => compareRanks(a.positionRank, b.positionRank));
@@ -517,6 +537,15 @@ apiRouter.delete('/tasks/:id', (req: AuthenticatedRequest, res) => {
   if (!perm.allowed) return deny(res, perm);
 
   memoryStore.tasks.splice(idx, 1);
+  // Clean up dependency back-references so deletes never leave orphan IDs
+  for (const other of memoryStore.tasks) {
+    if (other.blockedByIds.includes(task.id)) {
+      other.blockedByIds = other.blockedByIds.filter((id) => id !== task.id);
+    }
+    if (other.blockingIds.includes(task.id)) {
+      other.blockingIds = other.blockingIds.filter((id) => id !== task.id);
+    }
+  }
   memoryStore.appendAudit(user.id, user.defaultRole, 'task.deleted', 'task', task.id, `Deleted task ${task.taskKey}: ${task.title}`);
   res.json({ deleted: true, id: task.id });
 });
@@ -569,10 +598,20 @@ apiRouter.delete('/projects/:id', (req: AuthenticatedRequest, res) => {
 
   memoryStore.projects.splice(idx, 1);
   memoryStore.boards = memoryStore.boards.filter((b) => b.projectId !== projectId);
+  const removedTaskIds = new Set(memoryStore.tasks.filter((t) => t.projectId === projectId).map((t) => t.id));
   memoryStore.tasks = memoryStore.tasks.filter((t) => t.projectId !== projectId);
+  for (const t of memoryStore.tasks) {
+    if (t.blockedByIds.some((id) => removedTaskIds.has(id))) {
+      t.blockedByIds = t.blockedByIds.filter((id) => !removedTaskIds.has(id));
+    }
+    if (t.blockingIds.some((id) => removedTaskIds.has(id))) {
+      t.blockingIds = t.blockingIds.filter((id) => !removedTaskIds.has(id));
+    }
+  }
   memoryStore.milestones = memoryStore.milestones.filter((m) => m.projectId !== projectId);
   memoryStore.risks = memoryStore.risks.filter((r) => r.projectId !== projectId);
   memoryStore.roleBindings = memoryStore.roleBindings.filter((rb) => !(rb.scopeType === 'project' && rb.scopeId === projectId));
+  memoryStore.guestShares = memoryStore.guestShares.filter((g) => !(g.scopeType === 'project' && g.scopeId === projectId) && !(g.scopeType === 'task' && removedTaskIds.has(g.scopeId)));
   memoryStore.appendAudit(user.id, user.defaultRole, 'project.deleted', 'project', projectId, `Deleted project ${project.code} (${project.name}) and child items.`);
   res.json({ deleted: true, id: projectId });
 });

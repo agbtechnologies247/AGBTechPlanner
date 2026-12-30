@@ -2,9 +2,16 @@ name: AGBTechPlanner CI/CD
 
 on:
   push:
-    branches: [main]
+    branches: ['**']
   pull_request:
-    branches: [main]
+    branches: [main, planner-v2]
+  workflow_dispatch:
+    inputs:
+      deploy_approved:
+        description: 'Approve production deployment (must be run from an approved release/main)'
+        required: true
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -15,8 +22,22 @@ env:
 
 jobs:
   backend-verify:
-    name: Backend Typecheck, Test & Build
+    name: Backend Typecheck, Test (Real PostgreSQL + Non-Superuser RLS) & Build
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: agbtech_planner
+          POSTGRES_USER: planner_owner
+          POSTGRES_PASSWORD: ci_owner_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U planner_owner -d agbtech_planner"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
     defaults:
       run:
         working-directory: ${{ env.BACKEND_DIR }}
@@ -28,8 +49,18 @@ jobs:
           cache: npm
           cache-dependency-path: backend/package-lock.json
       - run: npm ci || npm install
+      - name: Migrate & Seed with Owner Role, then create NOSUPERUSER runtime role
+        env:
+          MIGRATION_DATABASE_URL: postgresql://planner_owner:ci_owner_password@127.0.0.1:5432/agbtech_planner
+        run: |
+          npm run migrate -- --seed
+          PGPASSWORD=ci_owner_password psql -h 127.0.0.1 -U planner_owner -d agbtech_planner -c "ALTER ROLE planner_runtime WITH LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD 'ci_runtime_password';"
+          npm run migrate
       - run: npm run typecheck
-      - run: npm test
+      - name: Run full test suite against non-superuser runtime role
+        env:
+          TEST_DATABASE_URL: postgresql://planner_runtime:ci_runtime_password@127.0.0.1:5432/agbtech_planner
+        run: npm test
       - run: npm run build
 
   frontend-verify:
@@ -50,24 +81,28 @@ jobs:
       - run: npm run build
         env:
           NEXT_PUBLIC_API_URL: ${{ vars.NEXT_PUBLIC_API_URL || 'https://planner.agbtechnologies.com/api/v1' }}
-          NEXT_PUBLIC_GOOGLE_CLIENT_ID: ${{ vars.NEXT_PUBLIC_GOOGLE_CLIENT_ID || '762952675319-ij3n545g5ql7779ggf85vkqvihd5jat6.apps.googleusercontent.com' }}
+          NEXT_PUBLIC_GOOGLE_CLIENT_ID: ${{ vars.NEXT_PUBLIC_GOOGLE_CLIENT_ID || '' }}
 
-  deploy-backend:
-    name: Deploy Full Stack to VPS (147.79.67.234)
+  deploy-production:
+    name: Deploy Approved Release to VPS
     needs: [backend-verify, frontend-verify]
-    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    if: >-
+      (startsWith(github.ref, 'refs/tags/v') && github.event_name == 'push') ||
+      (github.event_name == 'workflow_dispatch' && inputs.deploy_approved == true)
+    environment: production
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - name: Configure SSH & Deploy
         env:
-          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }} # 147.79.67.234
-          DEPLOY_USER: ${{ secrets.DEPLOY_USER }} # root
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
           DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
           DEPLOY_PATH: ${{ secrets.DEPLOY_PATH || '/opt/agbtech-planner' }}
+          SLACK_OPS_WEBHOOK_URL: ${{ secrets.SLACK_OPS_WEBHOOK_URL }}
         run: |
           if [ -z "$DEPLOY_SSH_KEY" ] || [ -z "$DEPLOY_HOST" ]; then
-            echo "Skipping SSH deploy: set DEPLOY_HOST, DEPLOY_USER, DEPLOY_SSH_KEY in GitHub repo secrets."
+            echo "Skipping SSH deploy: configure DEPLOY_HOST, DEPLOY_USER, DEPLOY_SSH_KEY secrets."
             exit 0
           fi
           mkdir -p ~/.ssh
@@ -76,14 +111,13 @@ jobs:
           ssh-keyscan -H "$DEPLOY_HOST" >> ~/.ssh/known_hosts
           ssh -i ~/.ssh/deploy_key "${DEPLOY_USER:-root}@${DEPLOY_HOST}" bash -s <<EOF
             set -euo pipefail
-            # Ensure VeraCrypt encrypted PostgreSQL volume is mounted before migrations
-            if [ ! -d /mnt/secure-pgdata/pgdata ]; then
+            if [ ! -f /mnt/secure-pgdata/.veracrypt_mounted ]; then
               echo "ERROR: VeraCrypt volume /mnt/secure-pgdata is not mounted!" >&2
               exit 1
             fi
             cd "${DEPLOY_PATH}"
-            git fetch origin main
-            git reset --hard origin/main
+            git fetch --tags origin
+            git checkout --detach "${GITHUB_SHA}"
             cd backend
             npm ci --omit=dev
             npm run build
@@ -91,11 +125,17 @@ jobs:
             pm2 reload agbtech-planner-api || pm2 start dist/index.js --name agbtech-planner-api
             cd ../frontend
             npm ci
-            NEXT_PUBLIC_API_URL=https://planner.agbtechnologies.com/api/v1 \
-            NEXT_PUBLIC_GOOGLE_CLIENT_ID=762952675319-ij3n545g5ql7779ggf85vkqvihd5jat6.apps.googleusercontent.com \
             npm run build
             pm2 reload agbtech-planner-web || pm2 start npm --name agbtech-planner-web -- start -- -p 3020
             sleep 3
             curl -sf http://127.0.0.1:4020/api/v1/health
             curl -sfI http://127.0.0.1:3020/login | head -n 1
           EOF
+      - name: Notify Slack Ops on Deploy Failure
+        if: failure() && env.SLACK_OPS_WEBHOOK_URL != ''
+        env:
+          SLACK_OPS_WEBHOOK_URL: ${{ secrets.SLACK_OPS_WEBHOOK_URL }}
+        run: |
+          curl -sf -X POST -H 'Content-Type: application/json' \
+            -d "{\"text\":\"ALERT: AGBTech Planner deploy failed for ${GITHUB_REF} (${GITHUB_SHA})\"}" \
+            "$SLACK_OPS_WEBHOOK_URL" || true

@@ -8,6 +8,7 @@ import { ALL_ACTIONS } from '../rbac/permissions.js';
 import { evaluatePermission, type ScopeChain } from '../rbac/policyEngine.js';
 import { canViewExternalPrivacy } from '../integrations/access.js';
 import { memoryStore } from '../store/memoryStore.js';
+import { isOverdueInTimeZone } from '../time/dateUtils.js';
 import { isoDateSchema, optionalIsoDateSchema, validateTaskTransition } from '../workflow/taskWorkflow.js';
 import type { Action, HealthStatus, ProjectStatus, ScopeType, User } from '../types.js';
 
@@ -48,12 +49,7 @@ function healthForStatus(status: ProjectStatus): HealthStatus {
 }
 
 function isOverdue(dueDate: string, isDone: boolean): boolean {
-  if (isDone || !dueDate) return false;
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  const due = new Date(dueDate);
-  due.setHours(0, 0, 0, 0);
-  return due.getTime() < today.getTime();
+  return isOverdueInTimeZone(dueDate, isDone);
 }
 
 function csvCell(v: unknown): string {
@@ -511,7 +507,13 @@ phase2Router.post('/tasks', (req: AuthenticatedRequest, res) => {
     return res.status(transition.status).json({ error: transition.error, message: transition.message });
   }
 
-  const nextNum = memoryStore.tasks.filter((t) => t.projectId === project.id).length + 101;
+  const maxSeq = memoryStore.tasks
+    .filter((t) => t.projectId === project.id)
+    .reduce((max, t) => {
+      const m = t.taskKey.match(/-(\d+)$/);
+      return m ? Math.max(max, Number(m[1])) : max;
+    }, 100);
+  const nextNum = maxSeq + 1;
   const task = {
     id: `task-${crypto.randomUUID().slice(0, 8)}`,
     organizationId: user.organizationId,
