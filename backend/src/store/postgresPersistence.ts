@@ -233,7 +233,7 @@ async function mirrorNormalizedTables(client: PoolClient, orgUuid: string): Prom
     }
   }
 
-  // 6. Tasks (upsert + soft-delete removed)
+  // 6. Tasks (first free unique task_key on soft-deleted rows so re-imports never collide)
   const activeTaskIds: string[] = [];
   for (const t of snap.tasks) {
     const tid = toDeterministicUuid(t.id);
@@ -242,6 +242,47 @@ async function mirrorNormalizedTables(client: PoolClient, orgUuid: string): Prom
     const cid = toDeterministicUuid(t.columnId);
     if (!activeProjIds.includes(pid) || !boardIds.has(bid) || !colIds.has(cid)) continue;
     activeTaskIds.push(tid);
+  }
+  if (activeTaskIds.length > 0) {
+    await client.query(
+      `UPDATE tasks
+       SET deleted_at = COALESCE(deleted_at, now()),
+           task_key = CASE
+             WHEN task_key LIKE '%~del-%' THEN task_key
+             ELSE task_key || '~del-' || left(id::text, 8)
+           END
+       WHERE organization_id = $1 AND NOT (id = ANY($2::uuid[]))`,
+      [orgUuid, activeTaskIds],
+    );
+  } else {
+    await client.query(
+      `UPDATE tasks
+       SET deleted_at = COALESCE(deleted_at, now()),
+           task_key = CASE
+             WHEN task_key LIKE '%~del-%' THEN task_key
+             ELSE task_key || '~del-' || left(id::text, 8)
+           END
+       WHERE organization_id = $1`,
+      [orgUuid],
+    );
+  }
+  // Free any key currently held by a DIFFERENT row (e.g. reused PLN-101 after task recreation)
+  for (const t of snap.tasks) {
+    const tid = toDeterministicUuid(t.id);
+    if (!activeTaskIds.includes(tid)) continue;
+    await client.query(
+      `UPDATE tasks
+       SET task_key = task_key || '~old-' || left(id::text, 8)
+       WHERE organization_id = $1 AND task_key = $2 AND id <> $3`,
+      [orgUuid, t.taskKey, tid],
+    );
+  }
+  for (const t of snap.tasks) {
+    const tid = toDeterministicUuid(t.id);
+    const pid = toDeterministicUuid(t.projectId);
+    const bid = toDeterministicUuid(t.boardId);
+    const cid = toDeterministicUuid(t.columnId);
+    if (!activeProjIds.includes(pid) || !boardIds.has(bid) || !colIds.has(cid)) continue;
     await client.query(
       `INSERT INTO tasks
          (id, organization_id, project_id, board_id, column_id, task_key, title, description, assignee_id, reporter_id, priority, start_date, due_date, labels, estimate_hours, logged_hours, position_rank, review_status, reviewed_by, reviewed_at, version, deleted_at, updated_at)
@@ -291,12 +332,6 @@ async function mirrorNormalizedTables(client: PoolClient, orgUuid: string): Prom
         Number(t.version ?? 1),
         nullableIso(t.deletedAt),
       ],
-    );
-  }
-  if (activeTaskIds.length > 0) {
-    await client.query(
-      `UPDATE tasks SET deleted_at = COALESCE(deleted_at, now()) WHERE organization_id = $1 AND NOT (id = ANY($2::uuid[]))`,
-      [orgUuid, activeTaskIds],
     );
   }
 

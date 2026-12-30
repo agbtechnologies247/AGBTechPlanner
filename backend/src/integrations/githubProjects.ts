@@ -327,8 +327,14 @@ export function applyGithubItemsIdempotently(params: {
 
     if (item.isDeleted) continue;
 
-    // Create new task & external link atomically
-    const seq = memoryStore.tasks.filter((t) => t.projectId === targetProjectId).length + 101;
+    // Create new task & external link atomically (never collide with existing task_key numbers)
+    const maxSeq = memoryStore.tasks
+      .filter((t) => t.projectId === targetProjectId)
+      .reduce((max, t) => {
+        const m = t.taskKey.match(/-(\d+)$/);
+        return m ? Math.max(max, Number(m[1])) : max;
+      }, 100);
+    const seq = maxSeq + 1;
     const taskId = `task-gh-${crypto.randomUUID().slice(0, 8)}`;
     const newTask: Task = {
       id: taskId,
