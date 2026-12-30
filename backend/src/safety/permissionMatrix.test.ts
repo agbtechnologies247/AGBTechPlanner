@@ -118,6 +118,12 @@ const PERMISSION_MATRIX: MatrixRow[] = [
   { method: 'POST', route: '/api/v1/integrations/github/sync', probePath: '/api/v1/integrations/github/sync', unauthAllowed: false, guestDenied: 403, viewerDenied: 403 },
   { method: 'PATCH', route: '/api/v1/integrations/:id/mapping', probePath: '/api/v1/integrations/int-missing/mapping', unauthAllowed: false, guestDenied: 403, viewerDenied: 403 },
   { method: 'DELETE', route: '/api/v1/integrations/:id', probePath: '/api/v1/integrations/int-missing', unauthAllowed: false, guestDenied: 403, viewerDenied: 403 },
+
+  // Phase 10 Analytics & Reports
+  { method: 'GET', route: '/api/v1/analytics/flow-metrics', probePath: '/api/v1/analytics/flow-metrics', unauthAllowed: false, adminAllowed: 200 },
+  { method: 'GET', route: '/api/v1/analytics/weekly-report', probePath: '/api/v1/analytics/weekly-report', unauthAllowed: false, adminAllowed: 200 },
+  { method: 'GET', route: '/api/v1/analytics/capacity-forecast', probePath: '/api/v1/analytics/capacity-forecast', unauthAllowed: false, guestDenied: 403, adminAllowed: 200 },
+  { method: 'POST', route: '/api/v1/analytics/weekly-report/summary', probePath: '/api/v1/analytics/weekly-report/summary', unauthAllowed: false },
 ];
 
 function extractExpressRoutes(stack: unknown[], prefix = ''): string[] {

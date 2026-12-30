@@ -11,6 +11,7 @@ import { evaluatePermission, type ScopeChain } from '../rbac/policyEngine.js';
 import { memoryStore } from '../store/memoryStore.js';
 import type { Action, ScopeType, User } from '../types.js';
 import { canViewExternalPrivacy } from '../integrations/access.js';
+import { analyticsRouter } from '../analytics/analyticsRoutes.js';
 import { isoDateSchema, validateTaskTransition } from '../workflow/taskWorkflow.js';
 import { githubRouter } from './githubRoutes.js';
 import { phase2Router } from './phase2Routes.js';
@@ -825,6 +826,9 @@ apiRouter.post('/rbac/guest-shares', (req: AuthenticatedRequest, res) => {
 
 // Mount GitHub Projects (v2) integration routes (authenticated + org:manage_settings)
 apiRouter.use('/integrations', githubRouter);
+
+// Mount Phase 10 analytics, reports & capacity forecasting routes (RBAC-filtered)
+apiRouter.use('/analytics', analyticsRouter);
 
 // Mount extended Phase 2 CRUD, summary rollups, export & settings routes
 apiRouter.use(phase2Router);
