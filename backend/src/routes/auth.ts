@@ -23,6 +23,7 @@ import {
 } from '../auth/sessions.js';
 import { config, isGoogleAuthConfigured, isGoogleOneTapConfigured, isSuperAdminEmail } from '../config.js';
 import { memoryStore } from '../store/memoryStore.js';
+import { persistToPostgres } from '../store/postgresPersistence.js';
 
 export const authRouter = Router();
 
@@ -132,6 +133,7 @@ authRouter.get('/google/callback', async (req, res) => {
       ipAddress: req.ip,
       userAgent: req.header('user-agent'),
     });
+    await persistToPostgres();
     setSessionCookie(res, rawToken);
 
     const dest = new URL(tx.redirectTo, config.frontendUrl);

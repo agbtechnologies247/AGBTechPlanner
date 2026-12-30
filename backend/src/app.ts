@@ -6,6 +6,7 @@ import { rateLimit } from './middleware/rateLimit.js';
 import { apiRouter } from './routes/api.js';
 import { authRouter } from './routes/auth.js';
 import { githubPublicWebhookRouter } from './routes/githubRoutes.js';
+import { postgresPersistMiddleware } from './store/postgresPersistence.js';
 
 export function createApp() {
   const app = express();
@@ -26,6 +27,7 @@ export function createApp() {
     }),
   );
   app.use(rateLimit);
+  app.use(postgresPersistMiddleware);
 
   app.use('/api/v1/auth', authRouter);
   app.use('/api/v1/integrations', githubPublicWebhookRouter);
