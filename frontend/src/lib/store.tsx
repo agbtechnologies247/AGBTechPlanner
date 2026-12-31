@@ -312,6 +312,15 @@ export function PlannerProvider({ children }: { children: React.ReactNode }) {
         }
         if (!sess?.authenticated || !sess.user) {
           setIsAuthenticated(false);
+          if (sess?.demoMode === true) {
+            try {
+              localStorage.removeItem(STORAGE_KEY);
+            } catch {
+              // ignore storage errors
+            }
+            // Load live workspace from backend in explicit DEMO_MODE
+            void refreshFromBackend();
+          }
           return;
         }
         try {

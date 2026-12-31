@@ -522,6 +522,7 @@ async function scanCodeTodos(
         if (ignoreDirs.has(entry.name) || entry.name.startsWith('.')) continue;
         await walk(path.join(dir, entry.name), depth + 1);
       } else if (entry.isFile() && SOURCE_EXTENSIONS.has(path.extname(entry.name))) {
+        if (/\.(test|spec)\.[^.]+$/i.test(entry.name)) continue;
         const full = path.join(dir, entry.name);
         const stat = await fs.stat(full).catch(() => null);
         if (!stat || stat.size > 250_000) continue;
