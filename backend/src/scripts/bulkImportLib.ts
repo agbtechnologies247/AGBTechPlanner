@@ -8,6 +8,10 @@ export interface GithubAccountConfig {
   label: string;
   /** Name of the environment variable holding the GitHub token (NEVER hardcode tokens!) */
   envTokenVar: string;
+  /** Optional explicit fallback env var (e.g. reuse GH_TOKEN_ORG for public repos of another owner) */
+  fallbackEnvTokenVar?: string;
+  /** If true, fetch via /users/{owner}/repos for ownersFilter (great for public repos on secondary accounts) */
+  publicUsersMode?: boolean;
   includeOrgs?: boolean;
   includePrivate?: boolean;
   includeArchived?: boolean;
@@ -46,6 +50,7 @@ export interface BulkImportConfig {
   localRoots: LocalRootConfig[];
   rules?: {
     createStarterEpics?: boolean;
+    groupByPortfolioCategory?: boolean;
     scanCodeTodos?: boolean;
     maxTodosPerProject?: number;
     maxChecklistTasksPerProject?: number;
@@ -155,6 +160,38 @@ const PROJECT_MARKERS: Array<{ file: string; tag: string }> = [
 ];
 
 const SOURCE_EXTENSIONS = new Set(['.ts', '.tsx', '.js', '.jsx', '.mjs', '.py', '.go', '.rs', '.java', '.php', '.sql']);
+
+export type PortfolioCategory = 'PORT-INT' | 'PORT-CLI' | 'PORT-EXP';
+
+export const PORTFOLIO_CATEGORY_META: Record<PortfolioCategory, { name: string; description: string }> = {
+  'PORT-CLI': {
+    name: 'Client Projects',
+    description: 'Active and delivered customer/client builds across web, mobile, and SaaS.',
+  },
+  'PORT-INT': {
+    name: 'Internal Products',
+    description: 'AGBTech core products, SaaS platforms, billing engines, and internal tooling.',
+  },
+  'PORT-EXP': {
+    name: 'Experiments & Demos',
+    description: 'Portfolios, prototypes, proofs-of-concept, sandboxes, and learning repositories.',
+  },
+};
+
+/**
+ * Classifies a project into a structured portfolio (Client / Internal / Experiments)
+ * based on repo name, owner, description, and tags.
+ */
+export function classifyPortfolioCategory(proj: { name: string; repoSlug?: string | null; tags?: string[] }): PortfolioCategory {
+  const hay = `${proj.name} ${proj.repoSlug ?? ''} ${(proj.tags ?? []).join(' ')}`.toLowerCase();
+  if (/madhura|rathi|salon|prakash|yoga|creativehands|tshirt|solar|flower|hardware|mehul|attendance|\bams\b|bulk_mail|mm_imp/.test(hay)) {
+    return 'PORT-CLI';
+  }
+  if (/portfolio|shubham-pardhi|shubhampardhi|demo|alltest|payment-test|zero|next\.js|bsetup|ferrari|night-shift|breeze-connect|guidye|shriyantra|configurator|sandbox/.test(hay)) {
+    return 'PORT-EXP';
+  }
+  return 'PORT-INT';
+}
 
 export function addDaysIso(base: Date, days: number): string {
   const dt = new Date(base.getTime() + days * 86_400_000);
@@ -316,18 +353,35 @@ export async function discoverGithubAccount(params: {
     : null;
 
   const repos: GhRepo[] = [];
-  let nextUrl: string | null = `${baseUrl}/user/repos?per_page=100&sort=updated&affiliation=${encodeURIComponent(affiliation)}`;
-  while (nextUrl && repos.length < maxRepos) {
-    const page: { data: GhRepo[]; nextUrl: string | null } = await githubGetJson<GhRepo[]>(nextUrl, token, fetchImpl);
-    for (const r of page.data) {
-      if (!account.includePrivate && r.private) continue;
-      if (!account.includeArchived && r.archived) continue;
-      if (!account.includeForks && r.fork) continue;
-      if (ownerFilter && !ownerFilter.has(r.owner.login.toLowerCase())) continue;
-      repos.push(r);
-      if (repos.length >= maxRepos) break;
+  if (account.publicUsersMode && account.ownersFilter?.length) {
+    for (const owner of account.ownersFilter) {
+      let userUrl: string | null = `${baseUrl}/users/${encodeURIComponent(owner)}/repos?per_page=100&sort=updated`;
+      while (userUrl && repos.length < maxRepos) {
+        const page: { data: GhRepo[]; nextUrl: string | null } = await githubGetJson<GhRepo[]>(userUrl, token, fetchImpl);
+        for (const r of page.data) {
+          if (!account.includePrivate && r.private) continue;
+          if (!account.includeArchived && r.archived) continue;
+          if (!account.includeForks && r.fork) continue;
+          repos.push(r);
+          if (repos.length >= maxRepos) break;
+        }
+        userUrl = page.nextUrl;
+      }
     }
-    nextUrl = page.nextUrl;
+  } else {
+    let nextUrl: string | null = `${baseUrl}/user/repos?per_page=100&sort=updated&affiliation=${encodeURIComponent(affiliation)}`;
+    while (nextUrl && repos.length < maxRepos) {
+      const page: { data: GhRepo[]; nextUrl: string | null } = await githubGetJson<GhRepo[]>(nextUrl, token, fetchImpl);
+      for (const r of page.data) {
+        if (!account.includePrivate && r.private) continue;
+        if (!account.includeArchived && r.archived) continue;
+        if (!account.includeForks && r.fork) continue;
+        if (ownerFilter && !ownerFilter.has(r.owner.login.toLowerCase())) continue;
+        repos.push(r);
+        if (repos.length >= maxRepos) break;
+      }
+      nextUrl = page.nextUrl;
+    }
   }
 
   const projects: BundleProject[] = [];
@@ -590,6 +644,55 @@ async function detectHygieneTasks(dir: string, defaultDueDate: string): Promise<
   return tasks;
 }
 
+async function extractLocalProjectProfile(dir: string): Promise<{
+  summary: string;
+  subfolders: string[];
+  scripts: string[];
+}> {
+  const interesting = ['frontend', 'backend', 'api', 'server', 'client', 'web', 'app', 'admin', 'prisma', 'infra', 'docs', 'tests', 'scripts', 'supabase'];
+  const subfolders: string[] = [];
+  const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => []);
+  for (const e of entries) {
+    if (e.isDirectory() && interesting.includes(e.name.toLowerCase())) {
+      subfolders.push(e.name);
+    }
+  }
+
+  let summary = '';
+  let scripts: string[] = [];
+  const pkgPath = path.join(dir, 'package.json');
+  if (await exists(pkgPath)) {
+    try {
+      const pkg = JSON.parse(await fs.readFile(pkgPath, 'utf8')) as {
+        description?: string;
+        scripts?: Record<string, string>;
+      };
+      if (typeof pkg.description === 'string' && pkg.description.trim()) {
+        summary = pkg.description.trim();
+      }
+      if (pkg.scripts) {
+        scripts = Object.keys(pkg.scripts).slice(0, 8);
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  if (!summary) {
+    const readmePath = path.join(dir, 'README.md');
+    if (await exists(readmePath)) {
+      const text = await fs.readFile(readmePath, 'utf8').catch(() => '');
+      const lines = text
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter((l) => l && !l.startsWith('!') && !l.startsWith('```') && !l.startsWith('<'));
+      summary = lines.slice(0, 2).join(' — ').replace(/^#+\s*/g, '').slice(0, 280);
+    }
+  }
+
+  return { summary, subfolders, scripts };
+}
+
 export async function discoverLocalProjects(params: {
   root: LocalRootConfig;
   portfolioCode: string;
@@ -694,10 +797,83 @@ export async function discoverLocalProjects(params: {
       for (const t of hygieneTasks) tasks.push({ ...t, epicKey });
     }
 
+    const profile = await extractLocalProjectProfile(dir);
+    // Add structured delivery epic from real detected architecture/subfolders
+    const hasDeliverySignals = profile.subfolders.length > 0 || tags.includes('docker') || tags.includes('prisma') || tags.includes('nextjs');
+    if (hasDeliverySignals) {
+      const epicKey = `local:${folderName}:epic:delivery`;
+      const partsDesc = profile.subfolders.length ? `Modules: ${profile.subfolders.join(', ')}.` : '';
+      const scriptsDesc = profile.scripts.length ? ` Scripts: ${profile.scripts.join(', ')}.` : '';
+      epics.push({
+        epicKey,
+        title: `${folderName} — Delivery & Architecture Readiness`,
+        description: `Structured delivery tracking generated from project layout. ${partsDesc}${scriptsDesc}`.trim(),
+        dueDate: defaultDueDate,
+        labels: ['epic', 'architecture'],
+        source: 'starter',
+      });
+
+      if (profile.subfolders.some((s) => /frontend|web|client|app|admin/i.test(s)) || tags.includes('nextjs') || tags.includes('react')) {
+        tasks.push({
+          externalKey: `local:${folderName}:arch:frontend`,
+          title: `Review UI, responsive layout & build (${folderName})`,
+          description: `Verify frontend routes, error states, and production build. ${partsDesc}`,
+          priority: 'medium',
+          dueDate: defaultDueDate,
+          labels: ['frontend', 'delivery'],
+          estimateHours: 4,
+          epicKey,
+        });
+      }
+      if (profile.subfolders.some((s) => /backend|api|server/i.test(s)) || tags.includes('express') || tags.includes('rust') || tags.includes('python')) {
+        tasks.push({
+          externalKey: `local:${folderName}:arch:backend`,
+          title: `Review API validation, auth & error handling (${folderName})`,
+          description: `Audit backend endpoints, input validation, auth guards, and environment secrets.`,
+          priority: 'high',
+          dueDate: defaultDueDate,
+          labels: ['backend', 'security'],
+          estimateHours: 4,
+          epicKey,
+        });
+      }
+      if (profile.subfolders.includes('prisma') || tags.includes('prisma') || tags.includes('postgres')) {
+        tasks.push({
+          externalKey: `local:${folderName}:arch:db`,
+          title: `Verify database schema, migrations & backups (${folderName})`,
+          description: `Confirm migrations run cleanly on empty & populated databases and backups are documented.`,
+          priority: 'high',
+          dueDate: defaultDueDate,
+          labels: ['database', 'ops'],
+          estimateHours: 3,
+          epicKey,
+        });
+      }
+      if (tags.includes('docker')) {
+        tasks.push({
+          externalKey: `local:${folderName}:arch:deploy`,
+          title: `Verify Docker / deployment health checks (${folderName})`,
+          description: `Test container startup, env var requirements, and healthcheck probe before release.`,
+          priority: 'medium',
+          dueDate: defaultDueDate,
+          labels: ['docker', 'ops'],
+          estimateHours: 2,
+          epicKey,
+        });
+      }
+    }
+
+    const descParts = [
+      profile.summary || `Local project at ${dir}.`,
+      repoSlug ? `GitHub: https://github.com/${repoSlug}.` : 'Local-only (no GitHub remote yet).',
+      `Stack: ${tags.join(', ')}.`,
+      profile.subfolders.length ? `Folders: ${profile.subfolders.join(', ')}.` : '',
+    ].filter(Boolean);
+
     projects.push({
       code: '',
       name: folderName.slice(0, 120),
-      description: `Local project at ${dir}${repoSlug ? ` (linked to GitHub ${repoSlug})` : ''}. Stack: ${tags.join(', ')}.`.slice(0, 2000),
+      description: descParts.join(' ').slice(0, 2000),
       portfolioCode,
       priority: 'medium',
       startDate,
@@ -791,12 +967,19 @@ export function buildBulkImportBundle(params: {
 
   const usedCodes = new Set<string>();
   const createStarter = params.config.rules?.createStarterEpics !== false;
+  const groupByCategory = params.config.rules?.groupByPortfolioCategory === true;
   let totalEpics = 0;
   let totalTasks = 0;
-  const portfolioCodes = new Set<string>([params.config.planner.defaultPortfolioCode.toUpperCase()]);
+  const portfolioCodes = new Set<string>(
+    groupByCategory ? [] : [params.config.planner.defaultPortfolioCode.toUpperCase()],
+  );
 
   for (const proj of merged) {
-    proj.portfolioCode = (proj.portfolioCode || params.config.planner.defaultPortfolioCode).toUpperCase();
+    if (groupByCategory) {
+      proj.portfolioCode = classifyPortfolioCategory(proj);
+    } else {
+      proj.portfolioCode = (proj.portfolioCode || params.config.planner.defaultPortfolioCode).toUpperCase();
+    }
     portfolioCodes.add(proj.portfolioCode);
     proj.code = generateProjectCode(proj.name, usedCodes);
     if (createStarter) ensureStarterEpicAndTasks(proj);
@@ -804,21 +987,27 @@ export function buildBulkImportBundle(params: {
     totalTasks += proj.tasks.length;
   }
 
-  const portfolios = Array.from(portfolioCodes).map((code) => ({
-    code,
-    name:
-      code === params.config.planner.defaultPortfolioCode.toUpperCase()
-        ? params.config.planner.defaultPortfolioName
-        : `${code} Portfolio`,
-    description:
-      code === params.config.planner.defaultPortfolioCode.toUpperCase()
-        ? params.config.planner.defaultPortfolioDescription ?? 'Bulk-imported GitHub & local projects.'
-        : `Auto-created portfolio for bulk-imported projects (${code}).`,
-    budgetInr:
-      code === params.config.planner.defaultPortfolioCode.toUpperCase()
-        ? params.config.planner.defaultPortfolioBudgetInr ?? 0
-        : 0,
-  }));
+  const portfolios = Array.from(portfolioCodes).map((code) => {
+    if (code in PORTFOLIO_CATEGORY_META) {
+      const meta = PORTFOLIO_CATEGORY_META[code as PortfolioCategory];
+      return { code, name: meta.name, description: meta.description, budgetInr: 0 };
+    }
+    return {
+      code,
+      name:
+        code === params.config.planner.defaultPortfolioCode.toUpperCase()
+          ? params.config.planner.defaultPortfolioName
+          : `${code} Portfolio`,
+      description:
+        code === params.config.planner.defaultPortfolioCode.toUpperCase()
+          ? params.config.planner.defaultPortfolioDescription ?? 'Bulk-imported GitHub & local projects.'
+          : `Auto-created portfolio for bulk-imported projects (${code}).`,
+      budgetInr:
+        code === params.config.planner.defaultPortfolioCode.toUpperCase()
+          ? params.config.planner.defaultPortfolioBudgetInr ?? 0
+          : 0,
+    };
+  });
 
   return {
     generatedAt: now.toISOString(),

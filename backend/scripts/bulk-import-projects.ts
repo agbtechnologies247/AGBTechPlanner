@@ -84,7 +84,7 @@ async function main() {
   const githubProjects: BundleProject[] = [];
   let githubAccountsScanned = 0;
   for (const account of cfg.githubAccounts) {
-    const token = process.env[account.envTokenVar];
+    const token = process.env[account.envTokenVar] || (account.fallbackEnvTokenVar ? process.env[account.fallbackEnvTokenVar] : undefined);
     if (!token) {
       warnings.push(`Skipped GitHub account "${account.label}": env var ${account.envTokenVar} is not set.`);
       continue;
@@ -125,11 +125,20 @@ async function main() {
     console.log(`  Found ${found.length} local project(s) under "${root.path}".`);
   }
 
+  // Ensure we skip Planner repo/folder if --skip-planner is passed
+  const skipPlanner = process.argv.includes('--skip-planner');
+  const filteredGithub = skipPlanner
+    ? githubProjects.filter((p) => p.repoSlug !== 'agbtechnologies247/agbtechplanner')
+    : githubProjects;
+  const filteredLocal = skipPlanner
+    ? localProjects.filter((p) => p.repoSlug !== 'agbtechnologies247/agbtechplanner')
+    : localProjects;
+
   // 3. Merge, deduplicate by GitHub slug, assign unique codes, ensure epics/tasks
   const bundle = buildBulkImportBundle({
     config: cfg,
-    githubProjects,
-    localProjects,
+    githubProjects: filteredGithub,
+    localProjects: filteredLocal,
     warnings,
     githubAccountsScanned,
     now,
