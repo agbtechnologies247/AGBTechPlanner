@@ -27,6 +27,16 @@ export function createApp() {
       },
     }),
   );
+  // Required for Slack slash commands & interactive buttons (application/x-www-form-urlencoded)
+  app.use(
+    express.urlencoded({
+      extended: false,
+      limit: '2mb',
+      verify: (req, _res, buf) => {
+        (req as { rawBody?: Buffer }).rawBody = buf;
+      },
+    }),
+  );
   app.use(rateLimit);
   app.use(postgresPersistMiddleware);
 

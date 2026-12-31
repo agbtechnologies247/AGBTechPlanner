@@ -681,9 +681,12 @@ apiRouter.patch('/rbac/roles/:key/permissions', (req: AuthenticatedRequest, res)
   const perm = checkPerm(user, 'org:create_custom_role', 'org', user.organizationId, { orgId: user.organizationId });
   if (!perm.allowed) return deny(res, perm);
 
-  const parsed = z.object({ permissions: z.array(z.string()) }).safeParse(req.body);
+  const parsed = z
+    .object({ permissions: z.array(z.enum(ALL_ACTIONS as [Action, ...Action[]])) })
+    .strict()
+    .safeParse(req.body);
   if (!parsed.success) {
-    res.status(400).json({ error: 'validation_error' });
+    res.status(400).json({ error: 'validation_error', details: parsed.error.flatten() });
     return;
   }
   const safePerms =
@@ -800,6 +803,19 @@ apiRouter.post('/rbac/guest-shares', (req: AuthenticatedRequest, res) => {
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'validation_error', details: parsed.error.flatten() });
+    return;
+  }
+
+  if (!memoryStore.users.some((u) => u.id === parsed.data.guestUserId && u.organizationId === user.organizationId)) {
+    res.status(400).json({ error: 'invalid_user', message: 'Guest user does not exist in this organization.' });
+    return;
+  }
+  const targetExists =
+    parsed.data.scopeType === 'project'
+      ? memoryStore.projects.some((p) => p.id === parsed.data.scopeId && !p.deletedAt && p.organizationId === user.organizationId)
+      : memoryStore.tasks.some((t) => t.id === parsed.data.scopeId && !t.deletedAt && t.organizationId === user.organizationId);
+  if (!targetExists) {
+    res.status(404).json({ error: 'not_found', message: `${parsed.data.scopeType} not found.` });
     return;
   }
 

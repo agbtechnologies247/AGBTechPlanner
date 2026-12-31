@@ -651,7 +651,7 @@ export class PostgresRepository {
         `INSERT INTO idempotency_keys
            (organization_id, user_id, key, method, path, request_hash, status_code, response_body, expires_at)
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,now() + interval '24 hours')
-         ON CONFLICT (organization_id, key) DO NOTHING`,
+         ON CONFLICT (organization_id, user_id, key) DO NOTHING`,
         [
           params.orgId,
           params.userId,

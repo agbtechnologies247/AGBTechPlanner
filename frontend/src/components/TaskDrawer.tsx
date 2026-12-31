@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   CheckCircle2,
   CheckSquare,
@@ -41,10 +41,53 @@ export function TaskDrawer({ taskId, onClose }: { taskId: string | null; onClose
   const [linkUrl, setLinkUrl] = useState('');
   const [logDelta, setLogDelta] = useState('1');
   const [reviewNote, setReviewNote] = useState('');
+  const [draftTitle, setDraftTitle] = useState('');
+  const [draftDescription, setDraftDescription] = useState('');
+  const titleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const descTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  if (!taskId) return null;
-  const task = state.tasks.find((t) => t.id === taskId);
-  if (!task) return null;
+  const task = taskId ? state.tasks.find((t) => t.id === taskId) : undefined;
+
+  useEffect(() => {
+    if (task) {
+      setDraftTitle(task.title);
+      setDraftDescription(task.description);
+    }
+    return () => {
+      if (titleTimerRef.current) clearTimeout(titleTimerRef.current);
+      if (descTimerRef.current) clearTimeout(descTimerRef.current);
+    };
+  }, [task?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (task && document.activeElement?.getAttribute('data-field') !== 'title') {
+      setDraftTitle(task.title);
+    }
+  }, [task?.title, task]);
+
+  useEffect(() => {
+    if (task && document.activeElement?.getAttribute('data-field') !== 'description') {
+      setDraftDescription(task.description);
+    }
+  }, [task?.description, task]);
+
+  if (!taskId || !task) return null;
+
+  const commitTitle = (value: string) => {
+    if (titleTimerRef.current) clearTimeout(titleTimerRef.current);
+    titleTimerRef.current = null;
+    if (value.trim().length >= 2 && value !== task.title) {
+      updateTask(task.id, { title: value });
+    }
+  };
+
+  const commitDescription = (value: string) => {
+    if (descTimerRef.current) clearTimeout(descTimerRef.current);
+    descTimerRef.current = null;
+    if (value !== task.description) {
+      updateTask(task.id, { description: value });
+    }
+  };
 
   const project = state.projects.find((p) => p.id === task.projectId);
   const board = state.boards.find((b) => b.id === task.boardId);
@@ -106,9 +149,16 @@ export function TaskDrawer({ taskId, onClose }: { taskId: string | null; onClose
           {/* Editable Title */}
           <div>
             <input
+              data-field="title"
               disabled={!canEdit}
-              value={task.title}
-              onChange={(e) => updateTask(task.id, { title: e.target.value })}
+              value={draftTitle}
+              onChange={(e) => {
+                const v = e.target.value;
+                setDraftTitle(v);
+                if (titleTimerRef.current) clearTimeout(titleTimerRef.current);
+                titleTimerRef.current = setTimeout(() => commitTitle(v), 400);
+              }}
+              onBlur={() => commitTitle(draftTitle)}
               className="w-full text-base font-semibold bg-transparent border border-transparent hover:border-[var(--border)] focus:border-indigo-500 rounded px-1.5 py-1 focus:outline-none disabled:opacity-90"
             />
           </div>
@@ -206,10 +256,17 @@ export function TaskDrawer({ taskId, onClose }: { taskId: string | null; onClose
           <div>
             <label className="block text-[11px] font-semibold mb-1.5">Description</label>
             <textarea
+              data-field="description"
               disabled={!canEdit}
               rows={3}
-              value={task.description}
-              onChange={(e) => updateTask(task.id, { description: e.target.value })}
+              value={draftDescription}
+              onChange={(e) => {
+                const v = e.target.value;
+                setDraftDescription(v);
+                if (descTimerRef.current) clearTimeout(descTimerRef.current);
+                descTimerRef.current = setTimeout(() => commitDescription(v), 400);
+              }}
+              onBlur={() => commitDescription(draftDescription)}
               className="w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] p-2.5 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500/30"
             />
           </div>
