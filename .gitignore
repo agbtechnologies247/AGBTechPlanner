@@ -27,3 +27,4 @@ agbtech-public/
 # Local bulk-import configs & generated bundles (may contain private repo metadata)
 backend/scripts/*.local.json
 backend/scripts/bulk-import-bundle*.json
+backend/scripts/github-project-v2-blueprint*.json
