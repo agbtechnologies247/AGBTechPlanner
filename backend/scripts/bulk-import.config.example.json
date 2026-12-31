@@ -1,0 +1,51 @@
+{
+  "planner": {
+    "apiUrl": "http://127.0.0.1:4000/api/v1",
+    "sessionCookieEnv": "PLANNER_SESSION_COOKIE",
+    "defaultPortfolioCode": "ALL-PROJ",
+    "defaultPortfolioName": "All Imported Projects",
+    "defaultPortfolioDescription": "Unified portfolio of all GitHub and local D-drive projects.",
+    "defaultPortfolioBudgetInr": 0,
+    "defaultOwnerEmail": ""
+  },
+  "githubAccounts": [
+    {
+      "label": "org-account",
+      "envTokenVar": "GH_TOKEN_ORG",
+      "includeOrgs": true,
+      "includePrivate": true,
+      "includeArchived": false,
+      "includeForks": false,
+      "includePrs": false,
+      "maxRepos": 200,
+      "maxIssuesPerRepo": 50
+    },
+    {
+      "label": "personal-account",
+      "envTokenVar": "GH_TOKEN_PERSONAL",
+      "includeOrgs": false,
+      "includePrivate": true,
+      "includeArchived": false,
+      "includeForks": false,
+      "includePrs": false,
+      "maxRepos": 100,
+      "maxIssuesPerRepo": 50
+    }
+  ],
+  "localRoots": [
+    {
+      "path": "D:\\Shubham_Projects",
+      "label": "d-drive",
+      "maxDepth": 2,
+      "ignoreDirs": ["Archive", "Temp"]
+    }
+  ],
+  "rules": {
+    "createStarterEpics": true,
+    "scanCodeTodos": true,
+    "maxTodosPerProject": 10,
+    "maxChecklistTasksPerProject": 15,
+    "defaultDueDateDays": 30,
+    "githubToPlannerUserMap": {}
+  }
+}
