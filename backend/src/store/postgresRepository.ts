@@ -551,9 +551,23 @@ export class PostgresRepository {
       if (input.expectedVersion !== undefined && Number(existing.version) !== input.expectedVersion) {
         return { error: 'version_conflict' as const, currentTask: existing };
       }
-      const colRes = await client.query('SELECT * FROM board_columns WHERE id = $1', [input.targetColumnId]);
+      const colRes = await client.query('SELECT * FROM board_columns WHERE id = $1 AND board_id = $2', [
+        input.targetColumnId,
+        existing.board_id,
+      ]);
       const targetCol = colRes.rows[0];
       if (!targetCol) return { error: 'invalid_column' as const };
+
+      // Enforce review gate invariant inside the SQL transaction
+      if (targetCol.is_done_column) {
+        const gateRes = await client.query(
+          'SELECT 1 FROM board_columns WHERE board_id = $1 AND is_review_gate = TRUE LIMIT 1',
+          [existing.board_id],
+        );
+        if ((gateRes.rowCount ?? 0) > 0 && existing.review_status !== 'approved') {
+          return { error: 'review_required' as const };
+        }
+      }
 
       const newRank = rankBetween(input.prevRank, input.nextRank);
       const updRes = await client.query(
@@ -563,9 +577,13 @@ export class PostgresRepository {
              review_status = CASE WHEN $3 THEN 'pending' ELSE review_status END,
              version = version + 1,
              updated_at = now()
-         WHERE id = $4 RETURNING *`,
-        [targetCol.id, newRank, targetCol.is_review_gate, taskId],
+         WHERE id = $4 AND version = $5 AND deleted_at IS NULL
+         RETURNING *`,
+        [targetCol.id, newRank, targetCol.is_review_gate, taskId, Number(existing.version)],
       );
+      if (updRes.rowCount === 0) {
+        return { error: 'version_conflict' as const, currentTask: existing };
+      }
       const countRes = await client.query('SELECT COUNT(*)::int AS cnt FROM tasks WHERE column_id = $1 AND deleted_at IS NULL', [targetCol.id]);
       const colCount = countRes.rows[0]?.cnt ?? 0;
       const wipExceeded = targetCol.wip_limit !== null && colCount > Number(targetCol.wip_limit);
@@ -579,6 +597,7 @@ export class PostgresRepository {
         fromColumnId: existing.column_id,
         toColumnId: targetCol.id,
         positionRank: newRank,
+        version: Number(updRes.rows[0].version),
       });
       if (wipExceeded) {
         await this.appendOutboxTx(client, orgId, 'wip.exceeded', 'board_column', targetCol.id, {
@@ -589,6 +608,122 @@ export class PostgresRepository {
       }
       return { task: updRes.rows[0], wipExceeded, columnCount: colCount };
     });
+  }
+
+  /**
+   * Distributed idempotency lookup scoped by (organization_id, user_id, key).
+   */
+  async getIdempotencyRecord(orgId: string, userId: string, key: string): Promise<{
+    requestHash: string;
+    statusCode: number;
+    responseBody: unknown;
+  } | null> {
+    return withTenantTransaction(orgId, userId, async (client) => {
+      const res = await client.query(
+        `SELECT request_hash, status_code, response_body
+         FROM idempotency_keys
+         WHERE organization_id = $1 AND user_id = $2 AND key = $3 AND expires_at > now()
+         LIMIT 1`,
+        [orgId, userId, key],
+      );
+      const row = res.rows[0];
+      if (!row) return null;
+      return {
+        requestHash: row.request_hash,
+        statusCode: Number(row.status_code),
+        responseBody: row.response_body,
+      };
+    });
+  }
+
+  async saveIdempotencyRecord(params: {
+    orgId: string;
+    userId: string;
+    key: string;
+    method: string;
+    path: string;
+    requestHash: string;
+    statusCode: number;
+    responseBody: unknown;
+  }): Promise<void> {
+    await withTenantTransaction(params.orgId, params.userId, async (client) => {
+      await client.query(
+        `INSERT INTO idempotency_keys
+           (organization_id, user_id, key, method, path, request_hash, status_code, response_body, expires_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,now() + interval '24 hours')
+         ON CONFLICT (organization_id, user_id, key) DO NOTHING`,
+        [
+          params.orgId,
+          params.userId,
+          params.key,
+          params.method,
+          params.path,
+          params.requestHash,
+          params.statusCode,
+          JSON.stringify(params.responseBody ?? null),
+        ],
+      );
+    });
+  }
+
+  /**
+   * Atomic multi-instance rate-limit counter in PostgreSQL.
+   */
+  async incrementRateLimit(bucketKey: string, windowMs: number): Promise<{ count: number; resetAtMs: number }> {
+    const windowSec = Math.max(1, Math.ceil(windowMs / 1000));
+    const res = await getPool().query(
+      `INSERT INTO rate_limit_buckets (bucket_key, window_start, request_count, expires_at, updated_at)
+       VALUES ($1, now(), 1, now() + make_interval(secs => $2), now())
+       ON CONFLICT (bucket_key) DO UPDATE SET
+         window_start = CASE WHEN rate_limit_buckets.expires_at <= now() THEN now() ELSE rate_limit_buckets.window_start END,
+         request_count = CASE WHEN rate_limit_buckets.expires_at <= now() THEN 1 ELSE rate_limit_buckets.request_count + 1 END,
+         expires_at = CASE WHEN rate_limit_buckets.expires_at <= now() THEN now() + make_interval(secs => $2) ELSE rate_limit_buckets.expires_at END,
+         updated_at = now()
+       RETURNING request_count, expires_at`,
+      [bucketKey, windowSec],
+    );
+    const row = res.rows[0];
+    return {
+      count: Number(row.request_count),
+      resetAtMs: new Date(row.expires_at).getTime(),
+    };
+  }
+
+  /**
+   * Distributed single-use OAuth 2.0 / PKCE transaction persistence.
+   */
+  async createOAuthTransaction(params: {
+    state: string;
+    nonce: string;
+    codeVerifier: string;
+    redirectTo: string;
+  }): Promise<void> {
+    await getPool().query(
+      `INSERT INTO oauth_transactions (provider, state, nonce, code_verifier, redirect_to, expires_at)
+       VALUES ('google', $1, $2, $3, $4, now() + interval '10 minutes')`,
+      [params.state, params.nonce, params.codeVerifier, params.redirectTo],
+    );
+  }
+
+  async consumeOAuthTransaction(state: string): Promise<{
+    nonce: string;
+    codeVerifier: string;
+    redirectTo: string;
+  } | null> {
+    const res = await getPool().query(
+      `UPDATE oauth_transactions
+       SET consumed_at = now()
+       WHERE state = $1 AND consumed_at IS NULL AND expires_at > now()
+       RETURNING nonce, code_verifier, redirect_to`,
+      [state],
+    );
+    const row = res.rows[0];
+    if (!row) return null;
+    return {
+      nonce: row.nonce,
+      codeVerifier: row.code_verifier,
+      redirectTo: row.redirect_to,
+    };
   }
 
   async updateProjectStatus(orgId: string, user: User, projectId: string, status: ProjectStatus) {

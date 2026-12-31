@@ -7,7 +7,10 @@ import type { AuthenticatedRequest } from '../middleware/auth.js';
 import { ALL_ACTIONS } from '../rbac/permissions.js';
 import { evaluatePermission, type ScopeChain } from '../rbac/policyEngine.js';
 import { canViewExternalPrivacy } from '../integrations/access.js';
+import { isAllowedWebhookUrl } from '../integrations/ssrfGuard.js';
 import { memoryStore } from '../store/memoryStore.js';
+import { isOverdueInTimeZone } from '../time/dateUtils.js';
+import { isoDateSchema, optionalIsoDateSchema, validateTaskTransition } from '../workflow/taskWorkflow.js';
 import type { Action, HealthStatus, ProjectStatus, ScopeType, User } from '../types.js';
 
 export const phase2Router = Router();
@@ -47,12 +50,7 @@ function healthForStatus(status: ProjectStatus): HealthStatus {
 }
 
 function isOverdue(dueDate: string, isDone: boolean): boolean {
-  if (isDone || !dueDate) return false;
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  const due = new Date(dueDate);
-  due.setHours(0, 0, 0, 0);
-  return due.getTime() < today.getTime();
+  return isOverdueInTimeZone(dueDate, isDone);
 }
 
 function csvCell(v: unknown): string {
@@ -290,14 +288,26 @@ phase2Router.patch('/projects/:id', (req: AuthenticatedRequest, res) => {
       description: z.string().max(2000).optional(),
       ownerId: z.string().optional(),
       priority: z.enum(['critical', 'high', 'medium', 'low']).optional(),
-      startDate: z.string().optional(),
-      targetDate: z.string().optional(),
+      startDate: isoDateSchema.optional(),
+      targetDate: isoDateSchema.optional(),
       budgetInr: z.number().nonnegative().optional(),
       actualSpendInr: z.number().nonnegative().optional(),
       tags: z.array(z.string()).optional(),
     })
     .safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: 'validation_error', details: parsed.error.flatten() });
+
+  if (
+    parsed.data.ownerId !== undefined &&
+    !memoryStore.users.some((u) => u.id === parsed.data.ownerId && u.organizationId === user.organizationId)
+  ) {
+    return res.status(400).json({ error: 'invalid_owner', message: 'Project owner does not exist in this organization.' });
+  }
+  const nextStartDate = parsed.data.startDate ?? project.startDate;
+  const nextTargetDate = parsed.data.targetDate ?? project.targetDate;
+  if (nextStartDate && nextTargetDate && nextTargetDate < nextStartDate) {
+    return res.status(400).json({ error: 'invalid_date_range', message: 'Target date cannot be earlier than start date.' });
+  }
 
   Object.assign(project, parsed.data);
   project.version++;
@@ -460,7 +470,8 @@ phase2Router.post('/tasks', (req: AuthenticatedRequest, res) => {
       description: z.string().max(4000).default(''),
       assigneeId: z.string().nullable().default(null),
       priority: z.enum(['critical', 'high', 'medium', 'low']).default('medium'),
-      dueDate: z.string(),
+      startDate: optionalIsoDateSchema.optional(),
+      dueDate: optionalIsoDateSchema,
       labels: z.array(z.string()).default([]),
       estimateHours: z.number().nonnegative().default(0),
     })
@@ -474,34 +485,61 @@ phase2Router.post('/tasks', (req: AuthenticatedRequest, res) => {
   const perm = checkPerm(user, 'task:create', 'board', board.id, { orgId: project.organizationId, portfolioId: project.portfolioId, projectId: project.id, boardId: board.id });
   if (!perm.allowed) return deny(res, perm);
 
-  const colId = parsed.data.columnId && board.columns.some((c) => c.id === parsed.data.columnId) ? parsed.data.columnId : board.columns[0].id;
-  const nextNum = memoryStore.tasks.filter((t) => t.projectId === project.id).length + 101;
+  if (
+    parsed.data.assigneeId !== null &&
+    !memoryStore.users.some((u) => u.id === parsed.data.assigneeId && u.organizationId === user.organizationId)
+  ) {
+    return res.status(400).json({ error: 'invalid_assignee', message: 'Assignee does not exist in this organization.' });
+  }
+
   const now = new Date().toISOString();
+  const startDate = parsed.data.startDate ?? now.slice(0, 10);
+  if (startDate && parsed.data.dueDate && parsed.data.dueDate < startDate) {
+    return res.status(400).json({ error: 'invalid_date_range', message: 'Due date cannot be earlier than start date.' });
+  }
+
+  const colId = parsed.data.columnId ?? board.columns[0].id;
+  const transition = validateTaskTransition({
+    board,
+    targetColumnId: colId,
+    currentReviewStatus: 'none',
+  });
+  if (!transition.ok) {
+    return res.status(transition.status).json({ error: transition.error, message: transition.message });
+  }
+
+  const maxSeq = memoryStore.tasks
+    .filter((t) => t.projectId === project.id)
+    .reduce((max, t) => {
+      const m = t.taskKey.match(/-(\d+)$/);
+      return m ? Math.max(max, Number(m[1])) : max;
+    }, 100);
+  const nextNum = maxSeq + 1;
   const task = {
     id: `task-${crypto.randomUUID().slice(0, 8)}`,
     organizationId: user.organizationId,
     projectId: project.id,
     boardId: board.id,
-    columnId: colId,
+    columnId: transition.targetColumn.id,
     taskKey: `${project.code}-${nextNum}`,
     title: parsed.data.title,
     description: parsed.data.description,
     assigneeId: parsed.data.assigneeId,
     reporterId: user.id,
     priority: parsed.data.priority,
-    startDate: now.slice(0, 10),
+    startDate,
     dueDate: parsed.data.dueDate,
     labels: parsed.data.labels,
     estimateHours: parsed.data.estimateHours,
     loggedHours: 0,
-    positionRank: initialRank(memoryStore.tasks.filter((t) => t.columnId === colId).length),
+    positionRank: initialRank(memoryStore.tasks.filter((t) => !t.deletedAt && t.columnId === transition.targetColumn.id).length),
     subtasks: [],
     blockingIds: [],
     blockedByIds: [],
     attachments: [],
     comments: [],
     activity: [{ id: `act-${crypto.randomUUID().slice(0, 6)}`, actorId: user.id, message: 'Created task', createdAt: now }],
-    reviewStatus: 'none' as const,
+    reviewStatus: transition.nextReviewStatus,
     version: 1,
     createdAt: now,
     updatedAt: now,
@@ -519,37 +557,38 @@ phase2Router.patch('/tasks/:id', (req: AuthenticatedRequest, res) => {
   const perm = checkPerm(user, 'task:edit', 'task', task.id, memoryStore.getScopeChainForTask(task.id));
   if (!perm.allowed) return deny(res, perm);
 
+  // Workflow moves (`columnId`), dependencies (`blockingIds`/`blockedByIds`), attachments
+  // (`avScanStatus`), and all server-owned fields are strictly rejected here.
+  // Use POST /tasks/:id/move, /tasks/:id/dependencies, and /tasks/:id/attachments instead.
   const parsed = z
     .object({
       title: z.string().min(2).max(200).optional(),
       description: z.string().max(4000).optional(),
-      columnId: z.string().optional(),
       priority: z.enum(['critical', 'high', 'medium', 'low']).optional(),
       assigneeId: z.string().nullable().optional(),
-      startDate: z.string().optional(),
-      dueDate: z.string().optional(),
+      startDate: optionalIsoDateSchema.optional(),
+      dueDate: optionalIsoDateSchema.optional(),
       labels: z.array(z.string()).optional(),
       estimateHours: z.number().nonnegative().optional(),
       loggedHours: z.number().nonnegative().optional(),
       subtasks: z.array(z.object({ id: z.string(), title: z.string(), isDone: z.boolean() })).optional(),
-      blockingIds: z.array(z.string()).optional(),
-      blockedByIds: z.array(z.string()).optional(),
-      attachments: z
-        .array(
-          z.object({
-            id: z.string(),
-            name: z.string(),
-            url: z.string(),
-            kind: z.enum(['link', 'file']),
-            sizeBytes: z.number().optional(),
-            avScanStatus: z.enum(['pending', 'clean', 'quarantined']),
-            uploadedAt: z.string(),
-          }),
-        )
-        .optional(),
     })
+    .strict()
     .safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: 'validation_error', details: parsed.error.flatten() });
+
+  if (
+    parsed.data.assigneeId !== undefined &&
+    parsed.data.assigneeId !== null &&
+    !memoryStore.users.some((u) => u.id === parsed.data.assigneeId && u.organizationId === user.organizationId)
+  ) {
+    return res.status(400).json({ error: 'invalid_assignee', message: 'Assignee does not exist in this organization.' });
+  }
+  const nextStartDate = parsed.data.startDate ?? task.startDate;
+  const nextDueDate = parsed.data.dueDate ?? task.dueDate;
+  if (nextStartDate && nextDueDate && nextDueDate < nextStartDate) {
+    return res.status(400).json({ error: 'invalid_date_range', message: 'Due date cannot be earlier than start date.' });
+  }
 
   Object.assign(task, parsed.data);
   task.version++;
@@ -621,15 +660,27 @@ phase2Router.delete('/tasks/:id/subtasks/:subId', (req: AuthenticatedRequest, re
 
 phase2Router.post('/tasks/:id/dependencies', (req: AuthenticatedRequest, res) => {
   const user = req.auth!.user;
-  const task = memoryStore.tasks.find((t) => t.id === req.params.id && !t.deletedAt);
+  const task = memoryStore.tasks.find((t) => t.id === req.params.id && !t.deletedAt && t.organizationId === user.organizationId);
   if (!task) return res.status(404).json({ error: 'not_found' });
   const perm = checkPerm(user, 'task:edit', 'task', task.id, memoryStore.getScopeChainForTask(task.id));
   if (!perm.allowed) return deny(res, perm);
 
   const parsed = z.object({ blockedByTaskId: z.string() }).safeParse(req.body);
   if (!parsed.success || parsed.data.blockedByTaskId === task.id) return res.status(400).json({ error: 'invalid_dependency' });
-  const blocker = memoryStore.tasks.find((t) => t.id === parsed.data.blockedByTaskId);
+  const blocker = memoryStore.tasks.find(
+    (t) => t.id === parsed.data.blockedByTaskId && !t.deletedAt && t.organizationId === user.organizationId,
+  );
   if (!blocker) return res.status(404).json({ error: 'blocker_not_found' });
+
+  // Enforce access check on BOTH tasks before reading or mutating either one
+  const blockerPerm = checkPerm(user, 'task:read', 'task', blocker.id, memoryStore.getScopeChainForTask(blocker.id));
+  if (!blockerPerm.allowed || !canViewExternalPrivacy(user, blocker)) {
+    return res.status(403).json({
+      error: 'forbidden',
+      reason: 'You do not have access to the referenced task.',
+      rule: blockerPerm.allowed ? 'external_privacy_deny' : blockerPerm.matchedRule,
+    });
+  }
 
   if (!task.blockedByIds.includes(blocker.id)) task.blockedByIds.push(blocker.id);
   if (!blocker.blockingIds.includes(task.id)) blocker.blockingIds.push(task.id);
@@ -638,14 +689,25 @@ phase2Router.post('/tasks/:id/dependencies', (req: AuthenticatedRequest, res) =>
 
 phase2Router.delete('/tasks/:id/dependencies/:depId', (req: AuthenticatedRequest, res) => {
   const user = req.auth!.user;
-  const task = memoryStore.tasks.find((t) => t.id === req.params.id && !t.deletedAt);
+  const task = memoryStore.tasks.find((t) => t.id === req.params.id && !t.deletedAt && t.organizationId === user.organizationId);
   if (!task) return res.status(404).json({ error: 'not_found' });
   const perm = checkPerm(user, 'task:edit', 'task', task.id, memoryStore.getScopeChainForTask(task.id));
   if (!perm.allowed) return deny(res, perm);
 
+  const blocker = memoryStore.tasks.find((t) => t.id === req.params.depId && t.organizationId === user.organizationId);
+  if (blocker) {
+    const blockerPerm = checkPerm(user, 'task:read', 'task', blocker.id, memoryStore.getScopeChainForTask(blocker.id));
+    if (!blockerPerm.allowed || !canViewExternalPrivacy(user, blocker)) {
+      return res.status(403).json({
+        error: 'forbidden',
+        reason: 'You do not have access to the referenced task.',
+        rule: blockerPerm.allowed ? 'external_privacy_deny' : blockerPerm.matchedRule,
+      });
+    }
+    blocker.blockingIds = blocker.blockingIds.filter((i) => i !== task.id);
+  }
+
   task.blockedByIds = task.blockedByIds.filter((i) => i !== req.params.depId);
-  const blocker = memoryStore.tasks.find((t) => t.id === req.params.depId);
-  if (blocker) blocker.blockingIds = blocker.blockingIds.filter((i) => i !== task.id);
   res.json({ deleted: true });
 });
 
@@ -808,6 +870,10 @@ phase2Router.post('/rbac/users', (req: AuthenticatedRequest, res) => {
     .safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: 'validation_error' });
 
+  if (!memoryStore.getAllRoles().some((r) => r.key === parsed.data.roleKey)) {
+    return res.status(400).json({ error: 'invalid_role', message: `Role "${parsed.data.roleKey}" does not exist.` });
+  }
+
   const emailLower = parsed.data.email.toLowerCase();
   if (memoryStore.users.some((u) => u.email.toLowerCase() === emailLower)) {
     return res.status(409).json({ error: 'email_exists' });
@@ -840,6 +906,13 @@ phase2Router.post('/rbac/bindings', (req: AuthenticatedRequest, res) => {
 
   const parsed = z.object({ userId: z.string(), roleKey: z.string(), scopeType: z.enum(['org', 'portfolio', 'project', 'board', 'task']), scopeId: z.string() }).safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: 'validation_error' });
+
+  if (!memoryStore.getAllRoles().some((r) => r.key === parsed.data.roleKey)) {
+    return res.status(400).json({ error: 'invalid_role', message: `Role "${parsed.data.roleKey}" does not exist.` });
+  }
+  if (!memoryStore.users.some((u) => u.id === parsed.data.userId && u.organizationId === user.organizationId)) {
+    return res.status(400).json({ error: 'invalid_user', message: 'User does not exist in this organization.' });
+  }
 
   // Prevent duplicate identical bindings
   const existing = memoryStore.roleBindings.find(
@@ -954,6 +1027,13 @@ phase2Router.post('/webhooks', (req: AuthenticatedRequest, res) => {
     })
     .safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: 'validation_error' });
+
+  const urlCheck = isAllowedWebhookUrl(parsed.data.targetUrl, {
+    requireHttps: process.env.NODE_ENV === 'production',
+  });
+  if (!urlCheck.allowed) {
+    return res.status(400).json({ error: 'invalid_webhook_url', message: urlCheck.reason });
+  }
 
   const wh = { id: `wh-${crypto.randomUUID().slice(0, 6)}`, name: parsed.data.name, targetUrl: parsed.data.targetUrl, events: parsed.data.events, isActive: true, createdAt: new Date().toISOString() };
   memoryStore.webhooks.push(wh);

@@ -431,23 +431,29 @@ async function flushToPostgresNow(): Promise<void> {
     );
 
     await mirrorNormalizedTables(client, orgUuid);
-  });
 
-  // Persist opaque sessions (non-tenant-RLS table)
-  const sessions = exportSessions();
-  const pool = getPool();
-  for (const s of sessions) {
-    await pool.query(
-      `INSERT INTO app_sessions_store (token_hash, session_json, expires_at, revoked_at, updated_at)
-       VALUES ($1,$2::jsonb,$3,$4,now())
-       ON CONFLICT (token_hash) DO UPDATE SET
-         session_json = EXCLUDED.session_json,
-         expires_at = EXCLUDED.expires_at,
-         revoked_at = EXCLUDED.revoked_at,
-         updated_at = now()`,
-      [s.tokenHash, JSON.stringify(s), new Date(s.expiresAt).toISOString(), s.revokedAt ? new Date(s.revokedAt).toISOString() : null],
-    );
-  }
+    // Persist opaque sessions inside the tenant RLS transaction
+    const sessions = exportSessions().filter((s) => toDeterministicUuid(s.organizationId) === orgUuid);
+    for (const s of sessions) {
+      await client.query(
+        `INSERT INTO app_sessions_store (token_hash, organization_id, session_json, expires_at, revoked_at, updated_at)
+         VALUES ($1,$2,$3::jsonb,$4,$5,now())
+         ON CONFLICT (token_hash) DO UPDATE SET
+           organization_id = EXCLUDED.organization_id,
+           session_json = EXCLUDED.session_json,
+           expires_at = EXCLUDED.expires_at,
+           revoked_at = EXCLUDED.revoked_at,
+           updated_at = now()`,
+        [
+          s.tokenHash,
+          orgUuid,
+          JSON.stringify(s),
+          new Date(s.expiresAt).toISOString(),
+          s.revokedAt ? new Date(s.revokedAt).toISOString() : null,
+        ],
+      );
+    }
+  });
 }
 
 /**
@@ -493,10 +499,12 @@ export async function initPostgresPersistence(): Promise<void> {
     console.log(`[PostgreSQL] Initial seed persisted (${memoryStore.projects.length} projects, ${memoryStore.tasks.length} tasks).`);
   }
 
-  const sessRes = await pool.query(
-    'SELECT session_json FROM app_sessions_store WHERE revoked_at IS NULL AND expires_at > now()',
-  );
-  const sessions = sessRes.rows.map((r) => r.session_json as UserSession);
+  const sessions = await withTenantTransaction(orgUuid, sysUserUuid, async (client) => {
+    const sessRes = await client.query(
+      'SELECT session_json FROM app_sessions_store WHERE revoked_at IS NULL AND expires_at > now()',
+    );
+    return sessRes.rows.map((r) => r.session_json as UserSession);
+  });
   hydrateSessions(sessions);
   console.log(`[PostgreSQL] Restored ${sessions.length} active session(s).`);
 

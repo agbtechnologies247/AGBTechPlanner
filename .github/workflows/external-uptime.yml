@@ -1,0 +1,39 @@
+name: External Uptime Check
+
+on:
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  uptime:
+    name: External API & Web Uptime Probe
+    runs-on: ubuntu-latest
+    steps:
+      - name: Probe Production API & Web from Outside VPS
+        env:
+          API_HEALTH_URL: ${{ vars.API_HEALTH_URL || 'https://planner.agbtechnologies.com/api/v1/health' }}
+          WEB_LOGIN_URL: ${{ vars.WEB_LOGIN_URL || 'https://planner.agbtechnologies.com/login' }}
+          SLACK_OPS_WEBHOOK_URL: ${{ secrets.SLACK_OPS_WEBHOOK_URL }}
+        run: |
+          FAIL=0
+          if ! curl -sf --max-time 10 "$API_HEALTH_URL" >/dev/null; then
+            echo "API health probe FAILED: $API_HEALTH_URL" >&2
+            FAIL=1
+          fi
+          if ! curl -sfI --max-time 10 "$WEB_LOGIN_URL" >/dev/null; then
+            echo "Web login probe FAILED: $WEB_LOGIN_URL" >&2
+            FAIL=1
+          fi
+          if [ "$FAIL" -ne 0 ]; then
+            if [ -n "$SLACK_OPS_WEBHOOK_URL" ]; then
+              curl -sf -X POST -H 'Content-Type: application/json' \
+                -d '{"text":"ALERT: AGBTech Planner external uptime check FAILED (API or Web unreachable)"}' \
+                "$SLACK_OPS_WEBHOOK_URL" || true
+            fi
+            exit 1
+          fi
+          echo "Uptime OK"

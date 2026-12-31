@@ -11,6 +11,8 @@ import { evaluatePermission, type ScopeChain } from '../rbac/policyEngine.js';
 import { memoryStore } from '../store/memoryStore.js';
 import type { Action, ScopeType, User } from '../types.js';
 import { canViewExternalPrivacy } from '../integrations/access.js';
+import { analyticsRouter } from '../analytics/analyticsRoutes.js';
+import { isoDateSchema, validateTaskTransition } from '../workflow/taskWorkflow.js';
 import { githubRouter } from './githubRoutes.js';
 import { phase2Router } from './phase2Routes.js';
 
@@ -207,8 +209,8 @@ const createProjectSchema = z.object({
   description: z.string().default(''),
   ownerId: z.string(),
   priority: z.enum(['critical', 'high', 'medium', 'low']).default('medium'),
-  startDate: z.string(),
-  targetDate: z.string(),
+  startDate: isoDateSchema,
+  targetDate: isoDateSchema,
   budgetInr: z.number().nonnegative(),
   tags: z.array(z.string()).default([]),
 });
@@ -228,13 +230,31 @@ apiRouter.post('/projects', (req: AuthenticatedRequest, res) => {
   });
   if (!decision.allowed) return deny(res, decision);
 
+  const normalizedCode = data.code.trim().toUpperCase();
+  if (
+    memoryStore.projects.some(
+      (p) => !p.deletedAt && p.organizationId === user.organizationId && p.code.toUpperCase() === normalizedCode,
+    )
+  ) {
+    res.status(409).json({ error: 'duplicate_project_code', message: `Project code "${normalizedCode}" already exists.` });
+    return;
+  }
+  if (!memoryStore.users.some((u) => u.id === data.ownerId && u.organizationId === user.organizationId)) {
+    res.status(400).json({ error: 'invalid_owner', message: 'Project owner does not exist in this organization.' });
+    return;
+  }
+  if (data.targetDate < data.startDate) {
+    res.status(400).json({ error: 'invalid_date_range', message: 'Target date cannot be earlier than start date.' });
+    return;
+  }
+
   const projectId = `proj-${crypto.randomUUID().slice(0, 6)}`;
   const boardId = `board-${projectId}`;
   const project = {
     id: projectId,
     organizationId: user.organizationId,
     portfolioId: data.portfolioId,
-    code: data.code.toUpperCase(),
+    code: normalizedCode,
     name: data.name,
     description: data.description,
     ownerId: data.ownerId,
@@ -328,6 +348,8 @@ apiRouter.get('/tasks', (req: AuthenticatedRequest, res) => {
   const assigneeId = typeof req.query.assigneeId === 'string' ? req.query.assigneeId : 'all';
   const label = typeof req.query.label === 'string' ? req.query.label : 'all';
 
+  const allRoles = memoryStore.getAllRoles();
+  const projectsById = new Map(memoryStore.projects.map((p) => [p.id, p]));
   let items = memoryStore.tasks.filter((t) => {
     if (t.deletedAt) return false;
     if (projectId && t.projectId !== projectId) return false;
@@ -336,7 +358,25 @@ apiRouter.get('/tasks', (req: AuthenticatedRequest, res) => {
     if (label !== 'all' && !t.labels.includes(label)) return false;
     if (q && !`${t.taskKey} ${t.title} ${t.description} ${t.labels.join(' ')}`.toLowerCase().includes(q)) return false;
     if (!canViewExternalPrivacy(user, t)) return false;
-    return checkPerm(user, 'task:read', 'task', t.id, memoryStore.getScopeChainForTask(t.id)).allowed;
+    const proj = projectsById.get(t.projectId);
+    return evaluatePermission({
+      userId: user.id,
+      isGuest: user.isGuest,
+      action: 'task:read',
+      targetScope: 'task',
+      targetId: t.id,
+      scopeChain: {
+        orgId: t.organizationId,
+        portfolioId: proj?.portfolioId,
+        projectId: t.projectId,
+        boardId: t.boardId,
+        taskId: t.id,
+      },
+      roleBindings: memoryStore.roleBindings,
+      policyOverrides: memoryStore.policyOverrides,
+      guestShares: memoryStore.guestShares,
+      customRoles: allRoles,
+    }).allowed;
   });
 
   items = items.sort((a, b) => compareRanks(a.positionRank, b.positionRank));
@@ -363,7 +403,7 @@ const moveTaskSchema = z.object({
 apiRouter.post('/tasks/:id/move', (req: AuthenticatedRequest, res) => {
   const user = req.auth!.user;
   const taskId = String(req.params.id);
-  const task = memoryStore.tasks.find((t) => t.id === taskId);
+  const task = memoryStore.tasks.find((t) => t.id === taskId && !t.deletedAt);
   if (!task) {
     res.status(404).json({ error: 'not_found' });
     return;
@@ -389,21 +429,26 @@ apiRouter.post('/tasks/:id/move', (req: AuthenticatedRequest, res) => {
   }
 
   const board = memoryStore.boards.find((b) => b.id === task.boardId);
-  const targetCol = board?.columns.find((c) => c.id === parsed.data.targetColumnId);
-  if (!board || !targetCol) {
-    res.status(400).json({ error: 'invalid_column' });
+  const check = validateTaskTransition({
+    board,
+    targetColumnId: parsed.data.targetColumnId,
+    currentReviewStatus: task.reviewStatus,
+  });
+  if (!check.ok) {
+    res.status(check.status).json({ error: check.error, message: check.message });
     return;
   }
 
+  const targetCol = check.targetColumn;
   const beforeColId = task.columnId;
   task.columnId = targetCol.id;
   task.positionRank = rankBetween(parsed.data.prevRank, parsed.data.nextRank);
   task.updatedAt = new Date().toISOString();
   task.version++;
-  if (targetCol.isReviewGate) task.reviewStatus = 'pending';
+  task.reviewStatus = check.nextReviewStatus;
 
   // Check WIP limit and emit domain event if exceeded
-  const colCount = memoryStore.tasks.filter((t) => t.columnId === targetCol.id).length;
+  const colCount = memoryStore.tasks.filter((t) => !t.deletedAt && t.columnId === targetCol.id).length;
   const wipExceeded = targetCol.wipLimit !== null && colCount > targetCol.wipLimit;
 
   eventBus.publish(user.organizationId, 'card.moved', 'task', task.id, {
@@ -417,7 +462,7 @@ apiRouter.post('/tasks/:id/move', (req: AuthenticatedRequest, res) => {
 
   if (wipExceeded) {
     eventBus.publish(user.organizationId, 'wip.exceeded', 'board_column', targetCol.id, {
-      boardId: board.id,
+      boardId: board!.id,
       columnName: targetCol.name,
       currentCount: colCount,
       wipLimit: targetCol.wipLimit,
@@ -493,6 +538,15 @@ apiRouter.delete('/tasks/:id', (req: AuthenticatedRequest, res) => {
   if (!perm.allowed) return deny(res, perm);
 
   memoryStore.tasks.splice(idx, 1);
+  // Clean up dependency back-references so deletes never leave orphan IDs
+  for (const other of memoryStore.tasks) {
+    if (other.blockedByIds.includes(task.id)) {
+      other.blockedByIds = other.blockedByIds.filter((id) => id !== task.id);
+    }
+    if (other.blockingIds.includes(task.id)) {
+      other.blockingIds = other.blockingIds.filter((id) => id !== task.id);
+    }
+  }
   memoryStore.appendAudit(user.id, user.defaultRole, 'task.deleted', 'task', task.id, `Deleted task ${task.taskKey}: ${task.title}`);
   res.json({ deleted: true, id: task.id });
 });
@@ -545,10 +599,20 @@ apiRouter.delete('/projects/:id', (req: AuthenticatedRequest, res) => {
 
   memoryStore.projects.splice(idx, 1);
   memoryStore.boards = memoryStore.boards.filter((b) => b.projectId !== projectId);
+  const removedTaskIds = new Set(memoryStore.tasks.filter((t) => t.projectId === projectId).map((t) => t.id));
   memoryStore.tasks = memoryStore.tasks.filter((t) => t.projectId !== projectId);
+  for (const t of memoryStore.tasks) {
+    if (t.blockedByIds.some((id) => removedTaskIds.has(id))) {
+      t.blockedByIds = t.blockedByIds.filter((id) => !removedTaskIds.has(id));
+    }
+    if (t.blockingIds.some((id) => removedTaskIds.has(id))) {
+      t.blockingIds = t.blockingIds.filter((id) => !removedTaskIds.has(id));
+    }
+  }
   memoryStore.milestones = memoryStore.milestones.filter((m) => m.projectId !== projectId);
   memoryStore.risks = memoryStore.risks.filter((r) => r.projectId !== projectId);
   memoryStore.roleBindings = memoryStore.roleBindings.filter((rb) => !(rb.scopeType === 'project' && rb.scopeId === projectId));
+  memoryStore.guestShares = memoryStore.guestShares.filter((g) => !(g.scopeType === 'project' && g.scopeId === projectId) && !(g.scopeType === 'task' && removedTaskIds.has(g.scopeId)));
   memoryStore.appendAudit(user.id, user.defaultRole, 'project.deleted', 'project', projectId, `Deleted project ${project.code} (${project.name}) and child items.`);
   res.json({ deleted: true, id: projectId });
 });
@@ -617,9 +681,12 @@ apiRouter.patch('/rbac/roles/:key/permissions', (req: AuthenticatedRequest, res)
   const perm = checkPerm(user, 'org:create_custom_role', 'org', user.organizationId, { orgId: user.organizationId });
   if (!perm.allowed) return deny(res, perm);
 
-  const parsed = z.object({ permissions: z.array(z.string()) }).safeParse(req.body);
+  const parsed = z
+    .object({ permissions: z.array(z.enum(ALL_ACTIONS as [Action, ...Action[]])) })
+    .strict()
+    .safeParse(req.body);
   if (!parsed.success) {
-    res.status(400).json({ error: 'validation_error' });
+    res.status(400).json({ error: 'validation_error', details: parsed.error.flatten() });
     return;
   }
   const safePerms =
@@ -650,6 +717,10 @@ apiRouter.post('/rbac/users/:id/role', (req: AuthenticatedRequest, res) => {
   const parsed = z.object({ roleKey: z.string() }).safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'validation_error' });
+    return;
+  }
+  if (!memoryStore.getAllRoles().some((r) => r.key === parsed.data.roleKey)) {
+    res.status(400).json({ error: 'invalid_role', message: `Role "${parsed.data.roleKey}" does not exist.` });
     return;
   }
   const target = memoryStore.users.find((u) => u.id === targetUserId);
@@ -735,6 +806,19 @@ apiRouter.post('/rbac/guest-shares', (req: AuthenticatedRequest, res) => {
     return;
   }
 
+  if (!memoryStore.users.some((u) => u.id === parsed.data.guestUserId && u.organizationId === user.organizationId)) {
+    res.status(400).json({ error: 'invalid_user', message: 'Guest user does not exist in this organization.' });
+    return;
+  }
+  const targetExists =
+    parsed.data.scopeType === 'project'
+      ? memoryStore.projects.some((p) => p.id === parsed.data.scopeId && !p.deletedAt && p.organizationId === user.organizationId)
+      : memoryStore.tasks.some((t) => t.id === parsed.data.scopeId && !t.deletedAt && t.organizationId === user.organizationId);
+  if (!targetExists) {
+    res.status(404).json({ error: 'not_found', message: `${parsed.data.scopeType} not found.` });
+    return;
+  }
+
   const chain =
     parsed.data.scopeType === 'project'
       ? memoryStore.getScopeChainForProject(parsed.data.scopeId)
@@ -758,6 +842,9 @@ apiRouter.post('/rbac/guest-shares', (req: AuthenticatedRequest, res) => {
 
 // Mount GitHub Projects (v2) integration routes (authenticated + org:manage_settings)
 apiRouter.use('/integrations', githubRouter);
+
+// Mount Phase 10 analytics, reports & capacity forecasting routes (RBAC-filtered)
+apiRouter.use('/analytics', analyticsRouter);
 
 // Mount extended Phase 2 CRUD, summary rollups, export & settings routes
 apiRouter.use(phase2Router);

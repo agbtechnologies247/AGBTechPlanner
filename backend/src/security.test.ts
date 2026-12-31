@@ -36,6 +36,8 @@ test('validateProductionConfig refuses dev defaults, missing Google ID, and DEMO
     NODE_ENV: 'production',
     JWT_SECRET: 'a'.repeat(48),
     WEBHOOK_SIGNING_SECRET: 'b'.repeat(32),
+    TOKEN_ENCRYPTION_KEY: 'c'.repeat(48),
+    GITHUB_WEBHOOK_SECRET: 'd'.repeat(32),
     GOOGLE_CLIENT_ID: '12345.apps.googleusercontent.com',
     GOOGLE_CLIENT_SECRET: 'secret-value-not-placeholder',
     DB_DRIVER: 'postgres',
